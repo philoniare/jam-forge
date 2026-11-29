@@ -1,6 +1,6 @@
 package io.forge.jam.conformance
 
-import io.forge.jam.core.ChainConfig
+import io.forge.jam.core.{ChainConfig, GpVersion}
 import io.forge.jam.protocol.traces.TraceStep
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
@@ -26,7 +26,9 @@ class FuzzReportRegressionSpec extends AnyFunSuite with Matchers:
 
   private lazy val tracesRoot: Path =
     sys.env.get("JAM_FUZZ_REPORT_TRACES").map(Paths.get(_)).getOrElse(
-      Paths.get(getClass.getResource("/fuzz-reports/0.8.0/traces").toURI)
+      Option(getClass.getResource(s"/fuzz-reports/${GpVersion.Name}/traces"))
+        .map(r => Paths.get(r.toURI))
+        .getOrElse(cancel(s"no bundled fuzz reports for GP ${GpVersion.Name}"))
     )
 
   private def traceDirs: List[Path] =

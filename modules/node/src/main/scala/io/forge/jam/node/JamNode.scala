@@ -776,7 +776,7 @@ object JamNode:
   val UpZeroGraceMillis: Long = 3000L
 
   val ImplementationVersion: String = "0.1.0"
-  val GrayPaperVersion: String = "0.8.0"
+  val GrayPaperVersion: String = io.forge.jam.core.GpVersion.Name
 
   private[node] def hex(bytes: Array[Byte]): String =
     bytes.map(b => f"${b & 0xff}%02x").mkString
