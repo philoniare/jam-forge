@@ -73,9 +73,6 @@ object constants:
   /** Cmaxpackageexports: maximum exported segments per work package. */
   val Cmaxpackageexports: Int = 3072
 
-  /** Cpackageauthgas: gas allotted to a work package's is-authorized call. */
-  val Cpackageauthgas: Long = 50_000_000L
-
   /** Cmaxpackagexts = T: maximum extrinsics per work package. */
   val Cmaxpackagexts: Int = 128
 

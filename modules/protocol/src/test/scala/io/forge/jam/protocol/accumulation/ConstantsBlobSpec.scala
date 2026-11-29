@@ -26,7 +26,7 @@ class ConstantsBlobSpec extends AnyFunSuite with Matchers:
     out.write(le(config.preimageExpungePeriod.toLong, 4))     // Cexpungeperiod
     out.write(le(config.epochLength.toLong, 4))               // Cepochlen
     out.write(le(config.reportAccGas, 8))                     // Creportaccgas
-    out.write(le(50_000_000L, 8))                             // Cpackageauthgas
+    out.write(le(config.packageAuthGas, 8))                   // Cpackageauthgas
     out.write(le(config.maxRefineGas, 8))                     // Cpackagerefgas
     out.write(le(config.maxBlockGas, 8))                      // Cblockaccgas
     out.write(le(config.maxBlockHistory.toLong, 2))           // Crecenthistorylen

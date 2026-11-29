@@ -394,7 +394,7 @@ object ReportTransition:
       _ <- ensure(workReport.packageSpec.exportsCount.toLong == exports, ReportErrorCode.BadExportsCount)
       _ <- ensure(refineLoadOk, ReportErrorCode.RefineLoadTooHigh)
       _ <- ensure(workReport.packageSpec.length.toLong <= constants.Cmaxbundlesize, ReportErrorCode.BundleTooBig)
-      _ <- ensure(workReport.authGasUsed.value <= ULong(constants.Cpackageauthgas), ReportErrorCode.AuthGasTooHigh)
+      _ <- ensure(workReport.authGasUsed.value <= ULong(config.packageAuthGas), ReportErrorCode.AuthGasTooHigh)
     yield ()
 
   private def validateOutputSize(workReport: WorkReport): ValidationResult =

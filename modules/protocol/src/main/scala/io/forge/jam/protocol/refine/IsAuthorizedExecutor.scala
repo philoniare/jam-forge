@@ -143,7 +143,7 @@ class IsAuthorizedExecutor(val config: ChainConfig):
 
     val hostCalls = new IsAuthorizedHostCalls(config, workPackage)
     val (exit, gasUsed, output) =
-      PvmRunner.run(module, args, constants.Cpackageauthgas, entryPc = 0, hostCalls, executionMode)
+      PvmRunner.run(module, args, config.packageAuthGas, entryPc = 0, hostCalls, executionMode)
 
     exit match
       case PvmRunner.PvmExit.OutOfGas =>

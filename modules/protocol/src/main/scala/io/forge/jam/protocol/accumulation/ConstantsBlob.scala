@@ -33,8 +33,8 @@ object ConstantsBlob:
       encodeLong(config.reportAccGas)
     ) // workReportAccumulationGas (UInt64)
     buffer.write(
-      encodeLong(constants.Cpackageauthgas)
-    ) // workPackageIsAuthorizedGas (UInt64) - same for both configs
+      encodeLong(config.packageAuthGas)
+    ) // workPackageIsAuthorizedGas (UInt64)
     buffer.write(
       encodeLong(config.maxRefineGas)
     ) // workPackageRefineGas (UInt64)

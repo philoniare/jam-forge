@@ -16,10 +16,33 @@ class ChainConfigSpec extends AnyFunSuite with Matchers:
     fuzz.ticketCutoff shouldBe 50 // Y
     fuzz.rotationPeriod shouldBe 5 // R
     fuzz.maxTicketsPerExtrinsic shouldBe 4 // K
-    fuzz.maxBlockGas shouldBe 875_000_000L // G_T
-    fuzz.maxRefineGas shouldBe 1_250_000_000L // G_R
+    fuzz.maxBlockGas shouldBe 4_112_500_000L
+    fuzz.maxRefineGas shouldBe 5_875_000_000L
     fuzz.preimageExpungePeriod shouldBe 900 // D
     fuzz.maxLookupAnchorAge shouldBe 600L // L
+  }
+
+  test("full gas limits are 10 ms, 50 ms, 5 s and 3.5 s on 4.7 GHz reference hardware") {
+    full.reportAccGas shouldBe 47_000_000L
+    full.packageAuthGas shouldBe 235_000_000L
+    full.maxRefineGas shouldBe 23_500_000_000L
+    full.maxBlockGas shouldBe 16_450_000_000L
+  }
+
+  test("G_T is no smaller than G_A * C, in full and in fuzz") {
+    full.maxBlockGas should be >= full.reportAccGas * full.coresCount
+    fuzz.maxBlockGas should be >= fuzz.reportAccGas * fuzz.coresCount
+  }
+
+  test("tiny gas limits are unchanged") {
+    val tiny = ChainConfig.TINY
+    (tiny.maxBlockGas, tiny.maxRefineGas, tiny.reportAccGas, tiny.packageAuthGas) shouldBe
+      (20_000_000L, 1_000_000_000L, 10_000_000L, 50_000_000L)
+  }
+
+  test("fuzz spec: G_T and G_R stay a quarter of full") {
+    fuzz.maxBlockGas * 4 shouldBe full.maxBlockGas
+    fuzz.maxRefineGas * 4 shouldBe full.maxRefineGas
   }
 
   test("fuzz spec: every other parameter keeps its full value") {
