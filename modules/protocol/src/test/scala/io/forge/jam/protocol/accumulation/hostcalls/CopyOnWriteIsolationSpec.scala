@@ -51,7 +51,7 @@ class CopyOnWriteIsolationSpec extends HostCallTestBase:
 
   test("the checkpoint snapshot y is isolated from later x mutations") {
     val ctx = createTestContext(serviceIndex = 100L, balance = 500L)
-    ctx.y.accounts(100L).info.balance shouldBe 500L
+    ctx.y.accounts(100L).info.balance shouldBe 500L // frozen snapshot unchanged
 
     ctx.x.accounts = ctx.x.accounts.updated(100L, createTestAccount(balance = 1L))
 
@@ -59,7 +59,7 @@ class CopyOnWriteIsolationSpec extends HostCallTestBase:
     ctx.x.accounts(100L).info.balance shouldBe 1L // current state changed
   }
 
-  test("GP: a foreign-service raw read sees the batch start, not a sibling's writes (trace-00002244, eq. 12.18)") {
+  test("a raw read sees the batch start and the service's own writes, not a sibling's (trace-00002244, eq. 12.18)") {
     val key = JamBytes(Array.fill[Byte](31)(0xab.toByte))
     val preBlock = JamBytes(Array[Byte](1, 1, 1))
     val earlierBatch = JamBytes(Array[Byte](2, 2, 2))
@@ -70,10 +70,10 @@ class CopyOnWriteIsolationSpec extends HostCallTestBase:
     val parent = new ServiceStorageView(trie)
     parent.putByStateKey(key, earlierBatch) // written by an earlier batch of this block
     val view = parent.fork() // this service's view of the current batch
-    view.putByStateKey(key, sameBatch) // an in-flight write of this batch
+    val sibling = parent.fork()
+    sibling.putByStateKey(key, sameBatch)
 
     val ownService = 100L
-    val foreignService = 200L
     val state = stateWith(Map.empty)
     val ctx = new AccumulationContext(
       x = state.deepCopy(),
@@ -84,9 +84,9 @@ class CopyOnWriteIsolationSpec extends HostCallTestBase:
       storageView = Some(view)
     )
 
-    // The owning service observes its own in-flight write...
-    ctx.readRawDataFor(ownService, key) shouldBe Some(sameBatch)
-    // ...while a read of another service's data sees the state the batch started from: earlier batches' writes, but
-    // no write made during this batch.
-    ctx.readRawDataFor(foreignService, key) shouldBe Some(earlierBatch)
+    ctx.readRawData(key) shouldBe Some(earlierBatch)
+    val ownWrite = JamBytes(Array[Byte](4, 4, 4))
+    ctx.writeRawData(key, ownWrite)
+    ctx.readRawData(key) shouldBe Some(ownWrite)
+    sibling.getByStateKey(key) shouldBe Some(sameBatch)
   }

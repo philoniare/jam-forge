@@ -93,7 +93,7 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
         0xfffffffeL,
         hashBytes
       )
-      preimage = context.readRawDataFor(targetServiceId, blobStateKey)
+      preimage = context.readRawData(blobStateKey)
 
     // Calculate actual offset and length based on preimage data (or 0 if not found)
     val dataSize: Long = preimage.map(_.length.toLong).getOrElse(0L)
@@ -150,7 +150,7 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
 
     if value.isEmpty then
       val stateKey = StateKey.computeStorageStateKey(targetServiceId, key)
-      value = context.readRawDataFor(targetServiceId, stateKey)
+      value = context.readRawData(stateKey)
 
     val data = value match
       case Some(bytes) => bytes.toArray
@@ -169,46 +169,45 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
 
     setReg(instance, 7, ULong(data.length))
 
-  /** write (4): Write to service storage. Updates storage map and adjusts
+  /** write (5): Write to service storage. Updates storage map and adjusts
     * bytes/items counters in ServiceInfo. Returns: old value length on success,
     * NONE if key didn't exist, FULL if threshold exceeded.
     */
   protected def handleWrite(instance: PvmInstance): Unit =
-    val keyAddr = argAddr(instance, 7)
-    val valueAddr = argAddr(instance, 9)
-    val keyLenU = getReg(instance, 8)
-    val valueLenU = getReg(instance, 10)
-
-    val account = context.x.accounts.get(context.serviceIndex)
-    if account.isEmpty then
-      panic(
-        "Write PANIC: Current service account not found"
-      )
-
-    val acc = account.get
+    val target = argServiceOrSelf(instance, 7)
+    val keyAddr = argAddr(instance, 8)
+    val valueAddr = argAddr(instance, 10)
+    val keyLenU = getReg(instance, 9)
+    val valueLenU = getReg(instance, 11)
 
     // Read key from memory
     val keyBuffer = readGuestBytes(instance, keyAddr, keyLenU, "Write")
     val keyLen: Long = keyLenU.toLong
-
-    val key = JamBytes(keyBuffer)
-    // Hashed once: the read of the old value and the staged write both use it.
-    val stateKey = StateKey.computeStorageStateKey(context.serviceIndex, key)
-
-    var oldValue = acc.storage.get(key)
-    if oldValue.isEmpty then
-      oldValue = context.storageView match
-        case Some(v) => v.getByStateKey(stateKey)
-        case None    => context.x.rawServiceDataByStateKey.get(stateKey)
-
-    val oldValueSize = oldValue.map(_.length).getOrElse(0)
-    val keyWasPresent = oldValue.isDefined
-
     // Calculate new footprint to check threshold
     val newValue =
       if valueLenU == ULong(0L) then None
       else Some(JamBytes(readGuestBytes(instance, valueAddr, valueLenU, "Write")))
     val valueLen: Long = valueLenU.toLong
+
+    val acc = context.x.accounts.get(target) match
+      case Some(a) => a
+      case None    =>
+        setReg(instance, 7, HostCallResult.WHO)
+        return
+
+    if !mayModify(target) then
+      setReg(instance, 7, HostCallResult.HUH)
+      return
+
+    val key = JamBytes(keyBuffer)
+    // Hashed once: the read of the old value and the staged write both use it.
+    val stateKey = StateKey.computeStorageStateKey(target, key)
+
+    var oldValue = acc.storage.get(key)
+    if oldValue.isEmpty then oldValue = context.readRawData(stateKey)
+
+    val oldValueSize = oldValue.map(_.length).getOrElse(0)
+    val keyWasPresent = oldValue.isDefined
 
     // Calculate bytes/items delta for threshold check
     val (bytesDelta, itemsDelta): (Long, Int) = (valueLen, keyWasPresent) match
@@ -225,18 +224,16 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
         // Insert: add key + value + 34 overhead
         (keyLen + valueLen + 34, 1)
 
-    // Calculate new threshold balance and check against current balance
     val info = acc.info
     val newBytes = info.bytesUsed + bytesDelta
     val newItems = info.items + itemsDelta
     val newThreshold =
       calculateThreshold(newItems, newBytes, info.depositOffset)
 
-    if !meetsThreshold(info.balance, newThreshold) then
+    if !meetsThreshold(info, newThreshold) then
       setReg(instance, 7, HostCallResult.FULL)
       return
 
-    val viewInstalled = context.storageView.isDefined
     // Functional update of the (immutable) per-account storage map; the rebuilt
     // map replaces the prior one on the account written back below.
     val newStorage: Map[JamBytes, JamBytes] =
@@ -244,19 +241,11 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
         case None =>
           // Delete key
           if keyWasPresent then
-            if viewInstalled then
-              context.storageView.foreach(_.deleteByStateKey(stateKey))
-            else
-              context.x.rawServiceDataByStateKey =
-                context.x.rawServiceDataByStateKey.removed(stateKey)
+            context.deleteRawData(stateKey)
             acc.storage.removed(key)
           else acc.storage
         case Some(v) =>
-          if viewInstalled then
-            context.storageView.foreach(_.putByStateKey(stateKey, v))
-          else
-            context.x.rawServiceDataByStateKey =
-              context.x.rawServiceDataByStateKey.updated(stateKey, v)
+          context.writeRawData(stateKey, v)
           acc.storage.updated(key, v)
 
     // Update account info with new bytes/items
@@ -265,19 +254,17 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
       items = newItems
     )
     context.x.accounts = context.x.accounts.updated(
-      context.serviceIndex,
+      target,
       acc.copy(info = updatedInfo, storage = newStorage)
     )
+    context.markModified(target)
 
     // Return old value length (or NONE if key didn't exist)
     val returnValue =
       if keyWasPresent then ULong(oldValueSize) else HostCallResult.NONE
     setReg(instance, 7, returnValue)
 
-  /** info (5): Get service account info. Returns 96 bytes: codeHash(32) +
-    * balance(8) + thresholdBalance(8) + minAccumulateGas(8) + minMemoGas(8) +
-    * totalByteLength(8) + itemsCount(4) + gratisStorage(8) + createdAt(4) +
-    * lastAccAt(4) + parentService(4)
+  /** info (6): Get service account info.
     */
   protected def handleInfo(instance: PvmInstance): Unit =
     val serviceId = getReg(instance, 7).toLong
@@ -292,18 +279,21 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
 
     val thresholdBalance = calculateThreshold(info)
 
-    val data = new Array[Byte](96)
+    val data = new Array[Byte](112)
     System.arraycopy(info.codeHash.bytes.toArray, 0, data, 0, 32) // 32 bytes
-    putLE(data, 32, info.balance, 8) // 8 bytes
-    putLE(data, 40, thresholdBalance, 8) // 8 bytes
-    putLE(data, 48, info.minItemGas, 8) // 8 bytes (minAccumulateGas)
-    putLE(data, 56, info.minMemoGas, 8) // 8 bytes
-    putLE(data, 64, info.bytesUsed, 8) // 8 bytes (totalByteLength)
-    putLE(data, 72, info.items.toLong, 4) // 4 bytes (itemsCount)
-    putLE(data, 76, info.depositOffset, 8) // 8 bytes (gratisStorage)
-    putLE(data, 84, info.creationSlot.toInt.toLong, 4) // 4 bytes (createdAt)
-    putLE(data, 88, info.lastAccumulationSlot.toInt.toLong, 4) // 4 bytes (lastAccAt)
-    putLE(data, 92, info.parentService.toInt.toLong, 4) // 4 bytes
+    putLE(data, 32, info.supervisor.toInt.toLong, 4) // 4 bytes
+    putLE(data, 36, info.supervisorCreationSlot.toInt.toLong, 4)
+    putLE(data, 40, info.balance, 8) // 8 bytes
+    putLE(data, 48, info.supervisorBalance, 8) // 8 bytes
+    putLE(data, 56, thresholdBalance, 8) // 8 bytes
+    putLE(data, 64, info.minItemGas, 8) // 8 bytes (minAccumulateGas)
+    putLE(data, 72, info.minMemoGas, 8)
+    putLE(data, 80, info.bytesUsed, 8) // 8 bytes (totalByteLength)
+    putLE(data, 88, info.items.toLong, 4) // 4 bytes (itemsCount)
+    putLE(data, 92, info.depositOffset, 8) // 8 bytes (gratisStorage)
+    putLE(data, 100, info.creationSlot.toInt.toLong, 4) // 4 bytes (createdAt)
+    putLE(data, 104, info.lastAccumulationSlot.toInt.toLong, 4) // 4 bytes (lastAccAt)
+    putLE(data, 108, info.parentService.toInt.toLong, 4)
 
     // Apply offset and length slicing
     val first = argClampedLen(instance, 9, data.length.toLong)
@@ -319,20 +309,16 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
     setReg(instance, 7, ULong(data.length))
 
 
-  /** query (22): Return preimage request status packed in r7/r8.
+  /** query (24): Return preimage request status packed in r7/r8.
     */
   protected def handleQuery(instance: PvmInstance): Unit =
-    val hashAddr = argAddr(instance, 7)
-    val zFull = getReg(instance, 8)
+    val target = argServiceOrSelf(instance, 7)
+    val hashAddr = argAddr(instance, 8)
+    val zFull = getReg(instance, 9)
     if !inPreimageLen(zFull) then
       setReg(instance, 7, HostCallResult.HUH)
       return
     val length: Long = zFull.toLong
-
-    val account = context.x.accounts.get(context.serviceIndex)
-    if account.isEmpty then
-      setReg(instance, 7, HostCallResult.WHO)
-      return
 
     // Read hash from memory
     val hashBuffer = new Array[Byte](Hash.Size)
@@ -341,12 +327,17 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
         s"Query PANIC: Failed to read hash from memory at 0x${hashAddr.toHexString}"
       )
 
+    val account = context.x.accounts.get(target)
+    if account.isEmpty then
+      setReg(instance, 7, HostCallResult.WHO)
+      return
+
     val key = PreimageKey(Hash(hashBuffer), length)
     val timeslotsOpt = loadPreimageTimeslots(
       existing = account.flatMap(_.preimageRequests.get(key)),
       readRaw = context.readRawData(
         StateKey.computePreimageInfoStateKey(
-          context.serviceIndex,
+          target,
           length,
           JamBytes(hashBuffer)
         )
@@ -372,7 +363,7 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
         setReg(instance, 7, r7Value)
         setReg(instance, 8, r8Value)
 
-  /** solicit (23): Request a preimage. Request that a preimage be made
+  /** solicit (25): Request a preimage. Request that a preimage be made
     * available.
     *
     * Cases:
@@ -381,18 +372,13 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
     *   - Otherwise: Return HUH
     */
   protected def handleSolicit(instance: PvmInstance): Unit =
-    val hashAddr = argAddr(instance, 7)
-    val zFull = getReg(instance, 8)
+    val target = argServiceOrSelf(instance, 7)
+    val hashAddr = argAddr(instance, 8)
+    val zFull = getReg(instance, 9)
     if !inPreimageLen(zFull) then
       setReg(instance, 7, HostCallResult.HUH)
       return
     val length: Long = zFull.toLong
-
-    val acc = context.x.accounts.get(context.serviceIndex) match
-      case Some(a) => a
-      case None    =>
-        setReg(instance, 7, HostCallResult.WHO)
-        return
 
     // Read hash from memory - PANIC if fails
     val hashBuffer = new Array[Byte](Hash.Size)
@@ -401,16 +387,27 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
         "Solicit PANIC: Failed to read hash from memory"
       )
 
+    val acc = context.x.accounts.get(target) match
+      case Some(a) => a
+      case None    =>
+        setReg(instance, 7, HostCallResult.WHO)
+        return
+
+    if !mayModify(target) then
+      setReg(instance, 7, HostCallResult.HUH)
+      return
+
+    // Compute preimage info state key
+    val stateKey = StateKey.computePreimageInfoStateKey(
+      target,
+      length,
+      JamBytes(hashBuffer)
+    )
+
     val key = PreimageKey(Hash(hashBuffer), length)
     val existingTimeslots = loadPreimageTimeslots(
       existing = acc.preimageRequests.get(key),
-      readRaw = context.readRawData(
-        StateKey.computePreimageInfoStateKey(
-          context.serviceIndex,
-          length,
-          JamBytes(hashBuffer)
-        )
-      ),
+      readRaw = context.readRawData(stateKey),
       label = "Solicit"
     )
 
@@ -432,16 +429,9 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
 
     val thresholdBalance =
       calculateThreshold(newItems, newBytes, info.depositOffset)
-    if !meetsThreshold(info.balance, thresholdBalance) then
+    if !meetsThreshold(info, thresholdBalance) then
       setReg(instance, 7, HostCallResult.FULL)
       return
-
-    // Compute preimage info state key
-    val stateKey = StateKey.computePreimageInfoStateKey(
-      context.serviceIndex,
-      length,
-      JamBytes(hashBuffer)
-    )
 
     existingTimeslots match
       case None =>
@@ -452,7 +442,7 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
         // as a single rebuilt account.
         val updatedInfo = info.copy(items = newItems, bytesUsed = newBytes)
         context.x.accounts = context.x.accounts.updated(
-          context.serviceIndex,
+          target,
           acc.copy(
             info = updatedInfo,
             preimageRequests =
@@ -465,15 +455,16 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
         val newTimeslots = prior :+ context.timeslot
         context.writeRawData(stateKey, StateKey.encodePreimageInfoValue(newTimeslots))
         context.x.accounts = context.x.accounts.updated(
-          context.serviceIndex,
+          target,
           acc.copy(preimageRequests =
             acc.preimageRequests.updated(key, PreimageRequest(newTimeslots))
           )
         )
 
+    context.markModified(target)
     setReg(instance, 7, HostCallResult.OK)
 
-  /** forget (24): Forget a preimage request. Mark a preimage as no longer
+  /** forget (26): Forget a preimage request. Mark a preimage as no longer
     * needed or remove it.
     *
     * Cases:
@@ -485,18 +476,13 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
     *   - Otherwise: Return HUH
     */
   protected def handleForget(instance: PvmInstance): Unit =
-    val hashAddr = argAddr(instance, 7)
-    val zFull = getReg(instance, 8)
+    val target = argServiceOrSelf(instance, 7)
+    val hashAddr = argAddr(instance, 8)
+    val zFull = getReg(instance, 9)
     if !inPreimageLen(zFull) then
       setReg(instance, 7, HostCallResult.HUH)
       return
     val length: Long = zFull.toLong
-
-    val acc = context.x.accounts.get(context.serviceIndex) match
-      case Some(a) => a
-      case None    =>
-        setReg(instance, 7, HostCallResult.WHO)
-        return
 
     // Read hash from memory - PANIC if fails
     val hashBuffer = new Array[Byte](Hash.Size)
@@ -505,16 +491,27 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
         "Forget PANIC: Failed to read hash from memory"
       )
 
+    val acc = context.x.accounts.get(target) match
+      case Some(a) => a
+      case None    =>
+        setReg(instance, 7, HostCallResult.WHO)
+        return
+
+    if !mayModify(target) then
+      setReg(instance, 7, HostCallResult.HUH)
+      return
+
+    // Compute preimage info state key
+    val stateKey = StateKey.computePreimageInfoStateKey(
+      target,
+      length,
+      JamBytes(hashBuffer)
+    )
+
     val key = PreimageKey(Hash(hashBuffer), length)
     val existingTimeslots = loadPreimageTimeslots(
       existing = acc.preimageRequests.get(key),
-      readRaw = context.readRawData(
-        StateKey.computePreimageInfoStateKey(
-          context.serviceIndex,
-          length,
-          JamBytes(hashBuffer)
-        )
-      ),
+      readRaw = context.readRawData(stateKey),
       label = "Forget"
     )
 
@@ -540,13 +537,6 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
       setReg(instance, 7, HostCallResult.HUH)
       return
 
-    // Compute preimage info state key
-    val stateKey = StateKey.computePreimageInfoStateKey(
-      context.serviceIndex,
-      length,
-      JamBytes(hashBuffer)
-    )
-
     val info = acc.info
     if canExpunge then
       // Remove the preimage info entry
@@ -555,7 +545,7 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
       val preimageHash = Hash(hashBuffer)
       val preimageStateKey =
         StateKey.computeServiceDataStateKey(
-          context.serviceIndex,
+          target,
           0xfffffffeL,
           JamBytes(preimageHash.bytes)
         )
@@ -565,7 +555,7 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
       val newBytes = math.max(0L, info.bytesUsed - 81 - length)
       val updatedInfo = info.copy(items = newItems, bytesUsed = newBytes)
       context.x.accounts = context.x.accounts.updated(
-        context.serviceIndex,
+        target,
         acc.copy(
           info = updatedInfo,
           preimageRequests = acc.preimageRequests.removed(key),
@@ -577,7 +567,7 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
       val newTimeslots = history :+ context.timeslot
       context.writeRawData(stateKey, StateKey.encodePreimageInfoValue(newTimeslots))
       context.x.accounts = context.x.accounts.updated(
-        context.serviceIndex,
+        target,
         acc.copy(preimageRequests =
           acc.preimageRequests.updated(key, PreimageRequest(newTimeslots))
         )
@@ -588,12 +578,13 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
         List(history(2), context.timeslot)
       context.writeRawData(stateKey, StateKey.encodePreimageInfoValue(newTimeslots))
       context.x.accounts = context.x.accounts.updated(
-        context.serviceIndex,
+        target,
         acc.copy(preimageRequests =
           acc.preimageRequests.updated(key, PreimageRequest(newTimeslots))
         )
       )
 
+    context.markModified(target)
     setReg(instance, 7, HostCallResult.OK)
 
   /** provide (26): Provide a preimage for another service.
@@ -634,8 +625,7 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
     val preimageKey = PreimageKey(Hash(preimageHash.bytes.toArray), blobLen)
     val requestTimeslots = loadPreimageTimeslots(
       existing = targetAccount.preimageRequests.get(preimageKey),
-      readRaw = context.readRawDataFor(
-        targetServiceId,
+      readRaw = context.readRawData(
         StateKey.computePreimageInfoStateKey(
           targetServiceId,
           blobLen,

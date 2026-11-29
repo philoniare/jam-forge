@@ -61,7 +61,7 @@ object HostCall:
   val EXPUNGE: Int = 15
 
   // ===========================================================================
-  // Accumulate-Specific Host Calls (16-28)
+  // Accumulate-Specific Host Calls (16-29)
   // ===========================================================================
 
   /** bless (16): Set privileged services (manager, assigners, delegator, registrar, always-acc) */
@@ -103,6 +103,8 @@ object HostCall:
   /** provide (28): Provide a preimage for another service */
   val PROVIDE: Int = 28
 
+  val SUPERVISOR: Int = 29
+
   // ===========================================================================
   // Debug Host Call
   // ===========================================================================
@@ -141,5 +143,6 @@ object HostCall:
     case FORGET => "FORGET"
     case YIELD => "YIELD"
     case PROVIDE => "PROVIDE"
+    case SUPERVISOR => "SUPERVISOR"
     case LOG => "LOG"
     case _ => s"UNKNOWN($id)"

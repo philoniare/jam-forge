@@ -60,17 +60,10 @@ class AccumulationExecutor(
     val module: Option[InterpretedModule] = getOrCompileModule(code.get, JamBytes(codeHash.bytes.toArray))
 
     // Apply incoming transfer balances before execution
-    val transferBalance = operands.collect {
-      case AccumulationOperand.Transfer(t) => t.amount
-    }.sum
     val postTransferState = partialState.deepCopy()
-    val deepCopiedAccount = postTransferState.accounts(serviceId)
     postTransferState.accounts = postTransferState.accounts.updated(
       serviceId,
-      deepCopiedAccount.copy(
-        info = deepCopiedAccount.info
-          .copy(balance = deepCopiedAccount.info.balance + transferBalance)
-      )
+      creditTransfers(postTransferState.accounts(serviceId), operands)
     )
 
     // Calculate initial nextAccountIndex per Gray Paper:
@@ -96,7 +89,8 @@ class AccumulationExecutor(
       entropy = entropy,
       nextAccountIndex = nextAccountIndex,
       minPublicServiceIndex = minPublicServiceIndex,
-      storageView = storageView
+      storageView = storageView,
+      initialModifiedAccounts = transferModified(serviceId, operands)
     )
 
     // Execute PVM
@@ -123,8 +117,29 @@ class AccumulationExecutor(
       deferredTransfers = newDeferred,
       yieldHash = yieldHash,
       gasUsed = execResult.gasUsed,
-      provisions = context.getProvisions(execResult.exitReason)
+      provisions = context.getProvisions(execResult.exitReason),
+      modifiedAccounts = context.getModifiedAccounts(execResult.exitReason)
     )
+
+  private def creditTransfers(account: ServiceAccount, operands: List[AccumulationOperand]): ServiceAccount =
+    var regular = 0L
+    var supervisor = 0L
+    operands.foreach {
+      case AccumulationOperand.Transfer(t) =>
+        if t.destSupervisor then supervisor += t.amount else regular += t.amount
+      case _ => ()
+    }
+    if regular == 0L && supervisor == 0L then account
+    else
+      account.copy(info =
+        account.info.copy(
+          balance = account.info.balance + regular,
+          supervisorBalance = account.info.supervisorBalance + supervisor
+        )
+      )
+
+  private def transferModified(serviceId: Long, operands: List[AccumulationOperand]): Set[Long] =
+    if operands.exists(_.isInstanceOf[AccumulationOperand.Transfer]) then Set(serviceId) else Set.empty
 
   /** Execute PVM code with host call handling.
     */
@@ -214,28 +229,14 @@ class AccumulationExecutor(
       serviceId: Option[Long],
       operands: List[AccumulationOperand]
   ): AccumulationOneResult =
-    val finalState = serviceId match
-      case Some(sid) =>
-        val transferBalance = operands.collect {
-          case AccumulationOperand.Transfer(t) => t.amount
-        }.sum
-        if transferBalance > 0 then
-          state.accounts.get(sid) match
-            case Some(account) =>
-              val shallowCopy = state.shallowCopyWithAccountUpdate(
-                sid,
-                account.copy(info =
-                  account.info.copy(balance =
-                    account.info.balance + transferBalance
-                  )
-                )
-              )
-              shallowCopy
-            case None => state
-        else state
-      case None => state
+    val (finalState, modified) = serviceId.flatMap(sid => state.accounts.get(sid).map(sid -> _)) match
+      case Some((sid, account)) =>
+        val credited = creditTransfers(account, operands)
+        val post = if credited eq account then state else state.shallowCopyWithAccountUpdate(sid, credited)
+        (post, transferModified(sid, operands))
+      case None => (state, Set.empty[Long])
 
-    AccumulationOneResult(finalState, List.empty, None, 0L, Set.empty)
+    AccumulationOneResult(finalState, List.empty, None, 0L, Set.empty, modified)
 
 /** Result of PVM execution.
   */

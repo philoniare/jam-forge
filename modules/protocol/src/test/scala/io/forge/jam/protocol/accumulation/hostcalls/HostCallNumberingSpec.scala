@@ -4,7 +4,7 @@ import io.forge.jam.protocol.accumulation.HostCall
 
 class HostCallNumberingSpec extends org.scalatest.funsuite.AnyFunSuite with org.scalatest.matchers.should.Matchers:
 
-  test("host-call numbering is pinned exactly (compile = 9)") {
+  test("host-call numbering is pinned exactly (compile = 9, supervisor = 29)") {
     HostCall.GAS shouldBe 0
     HostCall.GROW_HEAP shouldBe 1
     HostCall.FETCH shouldBe 2
@@ -34,6 +34,7 @@ class HostCallNumberingSpec extends org.scalatest.funsuite.AnyFunSuite with org.
     HostCall.FORGET shouldBe 26
     HostCall.YIELD shouldBe 27
     HostCall.PROVIDE shouldBe 28
+    HostCall.SUPERVISOR shouldBe 29
     HostCall.LOG shouldBe 100
   }
 
@@ -45,9 +46,15 @@ class HostCallNumberingSpec extends org.scalatest.funsuite.AnyFunSuite with org.
       HostCall.EXPUNGE, HostCall.BLESS, HostCall.ASSIGN, HostCall.DESIGNATE,
       HostCall.CHECKPOINT, HostCall.NEW, HostCall.UPGRADE, HostCall.TRANSFER,
       HostCall.EJECT, HostCall.QUERY, HostCall.SOLICIT, HostCall.FORGET, HostCall.YIELD,
-      HostCall.PROVIDE, HostCall.LOG
+      HostCall.PROVIDE, HostCall.SUPERVISOR, HostCall.LOG
     )
     allIds.foreach(id => HostCall.name(id) should not startWith "UNKNOWN")
     // No accidental numeric collisions.
     allIds.distinct.size shouldBe allIds.size
+  }
+
+  test("supervisor is host call 29, named and distinct from an unknown call") {
+    HostCall.SUPERVISOR shouldBe 29
+    HostCall.name(29) shouldBe "SUPERVISOR"
+    HostCall.name(30) shouldBe "UNKNOWN(30)"
   }

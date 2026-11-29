@@ -36,7 +36,7 @@ class AccumulationHostCalls(
       case HostCall.READ =>
         HostCallGas.readGas(getReg(instance, 9), getReg(instance, 12))
       case HostCall.WRITE =>
-        HostCallGas.writeGas(getReg(instance, 8), getReg(instance, 10))
+        HostCallGas.writeGas(getReg(instance, 9), getReg(instance, 11))
       case HostCall.INFO => HostCallGas.CgasI
       case HostCall.BLESS =>
         HostCallGas.blessGas(getReg(instance, 12))
@@ -46,6 +46,7 @@ class AccumulationHostCalls(
       case HostCall.CHECKPOINT => HostCallGas.CgasC
       case HostCall.NEW        => HostCallGas.CgasN
       case HostCall.UPGRADE    => HostCallGas.CgasU
+      case HostCall.SUPERVISOR => HostCallGas.CgasV
       case HostCall.TRANSFER =>
         HostCallGas.CgasT
       case HostCall.EJECT   => HostCallGas.CgasJ
@@ -81,6 +82,7 @@ class AccumulationHostCalls(
       case HostCall.CHECKPOINT => handleCheckpoint(instance)
       case HostCall.NEW        => handleNew(instance)
       case HostCall.UPGRADE    => handleUpgrade(instance)
+      case HostCall.SUPERVISOR => handleSupervisor(instance)
       case HostCall.TRANSFER   => handleTransfer(instance)
       case HostCall.EJECT      => handleEject(instance)
       case HostCall.QUERY      => handleQuery(instance)

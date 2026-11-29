@@ -5,209 +5,117 @@ import io.forge.jam.core.primitives.Hash
 import io.forge.jam.protocol.accumulation._
 import spire.math.ULong
 
-import scala.collection.mutable
-
 /**
- * Tests for FORGET (24) host call.
+ * Tests for FORGET (26) host call.
  * Forgets preimage requests.
  */
 class ForgetHostCallSpec extends HostCallTestBase:
+
+  private val hash = Array.fill[Byte](32)(0x42.toByte)
+  private val hashAddr = 0x10000
+  private val requestKey = PreimageKey(Hash(hash), 100)
+
+  private def forget(
+      hostCalls: AccumulationHostCalls,
+      instance: MockPvmInstance,
+      target: Long,
+      length: Long = 100L
+  ): ULong =
+    instance.writeBytes(hashAddr, hash)
+    instance.setReg(7, target)
+    instance.setReg(8, hashAddr)
+    instance.setReg(9, length)
+    hostCalls.dispatch(HostCall.FORGET, instance)
+    ULong(instance.reg(7))
+
+  private def withRequest(context: AccumulationContext, service: Long, slots: List[Long]): Unit =
+    val account = context.x.accounts(service)
+    context.x.accounts = context.x.accounts.updated(
+      service,
+      account.copy(preimageRequests = account.preimageRequests.updated(requestKey, PreimageRequest(slots)))
+    )
 
   test("FORGET: removes preimage request with empty history") {
     val context = createTestContext(balance = 10000000L)
 
     // First solicit
-    val hash = Array.fill[Byte](32)(0x42.toByte)
-    val key = PreimageKey(Hash(hash), 100)
-    context.x.accounts = context.x.accounts.updated(
-      100L,
-      context.x.accounts(100L).copy(
-        preimageRequests = context.x.accounts(100L).preimageRequests.updated(key, PreimageRequest(List.empty))
-      )
-    )
+    withRequest(context, 100L, List.empty)
 
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
 
-    val hashAddr = 0x10000
-    instance.writeBytes(hashAddr, hash)
-
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 100)
-
-    hostCalls.dispatch(HostCall.FORGET, instance)
-
-    ULong(instance.reg(7)) shouldBe HostCallResult.OK
+    forget(hostCalls, createMockInstance(), Self) shouldBe HostCallResult.OK
 
     // Verify request was removed
-    context.x.accounts(100L).preimageRequests.contains(key) shouldBe false
+    context.x.accounts(100L).preimageRequests.contains(requestKey) shouldBe false
+    context.modifiedAccounts shouldBe Set(100L)
   }
 
   test("FORGET: returns HUH when request not found") {
     val context = createTestContext()
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
 
-    val hash = Array.fill[Byte](32)(0x42.toByte)
-    val hashAddr = 0x10000
-    instance.writeBytes(hashAddr, hash)
-
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 100)
-
-    hostCalls.dispatch(HostCall.FORGET, instance)
-
-    ULong(instance.reg(7)) shouldBe HostCallResult.HUH
+    forget(hostCalls, createMockInstance(), Self) shouldBe HostCallResult.HUH
+    context.modifiedAccounts shouldBe empty
   }
 
   test("FORGET: returns HUH when can't forget (count == 3 but not expired)") {
     val context = createTestContext(balance = 10000000L)
 
     // Add request with count == 3 but recent timestamp (not expired)
-    val hash = Array.fill[Byte](32)(0x42.toByte)
-    val key = PreimageKey(Hash(hash), 100)
     // timeslots[1] must be < (context.timeslot - expungePeriod) to be expired
-    // context.timeslot = 1000, expungePeriod = 28800 (TINY), so minHoldSlot = max(0, 1000-28800) = 0
-    // Set timeslots[1] = 999 which is >= 0, so NOT expired
-    context.x.accounts = context.x.accounts.updated(
-      100L,
-      context.x.accounts(100L).copy(
-        preimageRequests = context.x.accounts(100L).preimageRequests.updated(key, PreimageRequest(List(500L, 999L, 600L))) // count == 3
-      )
-    )
+    withRequest(context, 100L, List(500L, 999L, 600L)) // count == 3
 
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
 
-    val hashAddr = 0x10000
-    instance.writeBytes(hashAddr, hash)
-
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 100)
-
-    hostCalls.dispatch(HostCall.FORGET, instance)
-
-    // With minHoldSlot = 0 and timeslots[1] = 999 >= 0, isAvailable3 is false
-    ULong(instance.reg(7)) shouldBe HostCallResult.HUH
+    forget(hostCalls, createMockInstance(), Self) shouldBe HostCallResult.HUH
+    context.x.accounts(100L).preimageRequests.get(requestKey) shouldBe Some(PreimageRequest(List(500L, 999L, 600L)))
   }
 
   test("FORGET: returns OK for available1 case (count == 1)") {
     val context = createTestContext(balance = 10000000L)
 
     // Add request with count == 1 (available)
-    val hash = Array.fill[Byte](32)(0x42.toByte)
-    val key = PreimageKey(Hash(hash), 100)
-    context.x.accounts = context.x.accounts.updated(
-      100L,
-      context.x.accounts(100L).copy(
-        preimageRequests = context.x.accounts(100L).preimageRequests.updated(key, PreimageRequest(List(500L))) // count == 1
-      )
-    )
+    withRequest(context, 100L, List(500L)) // count == 1
 
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
 
-    val hashAddr = 0x10000
-    instance.writeBytes(hashAddr, hash)
-
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 100)
-
-    hostCalls.dispatch(HostCall.FORGET, instance)
-
-    ULong(instance.reg(7)) shouldBe HostCallResult.OK
+    forget(hostCalls, createMockInstance(), Self) shouldBe HostCallResult.OK
 
     // Verify timeslot was appended
-    val updatedRequest = context.x.accounts(100L).preimageRequests.get(key)
+    val updatedRequest = context.x.accounts(100L).preimageRequests.get(requestKey)
     updatedRequest shouldBe defined
     updatedRequest.get.requestedAt.size shouldBe 2
-    updatedRequest.get.requestedAt(1) shouldBe context.timeslot
+    updatedRequest.get.requestedAt(1) shouldBe context.timeslot // Updated to now
   }
 
   test("FORGET: returns OK for expunge case (count == 2 and expired)") {
     // Create context with high timeslot so expunge period is satisfied
-    val state = PartialState(
-      accounts = Map(100L -> createTestAccount(10000000L)),
-      stagingSet = mutable.ListBuffer.empty,
-      authQueue = mutable.ListBuffer.empty,
-      manager = 0L,
-      assigners = mutable.ListBuffer.empty,
-      delegator = 0L,
-      registrar = 0L,
-      alwaysAccers = mutable.Map.empty
-    )
-    val context = AccumulationContext(state, 100L, 100000L, JamBytes.zeros(32)) // High timeslot
+    val context = createTestContextWith(100L, Map(100L -> createTestAccount(10000000L)), timeslot = 100000L)
 
     // Add request with count == 2 and old timestamp (expired)
-    val hash = Array.fill[Byte](32)(0x42.toByte)
-    val key = PreimageKey(Hash(hash), 100)
-    // minHoldSlot = max(0, 100000 - 28800) = 71200
-    // timeslots(1) = 1000 < 71200, so expired
-    context.x.accounts = context.x.accounts.updated(
-      100L,
-      context.x.accounts(100L).copy(
-        preimageRequests = context.x.accounts(100L).preimageRequests.updated(key, PreimageRequest(List(500L, 1000L))) // count == 2, expired
-      )
-    )
+    withRequest(context, 100L, List(500L, 1000L)) // count == 2, expired
 
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
 
-    val hashAddr = 0x10000
-    instance.writeBytes(hashAddr, hash)
-
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 100)
-
-    hostCalls.dispatch(HostCall.FORGET, instance)
-
-    ULong(instance.reg(7)) shouldBe HostCallResult.OK
+    forget(hostCalls, createMockInstance(), Self) shouldBe HostCallResult.OK
 
     // Verify request was removed (expunged)
-    context.x.accounts(100L).preimageRequests.contains(key) shouldBe false
+    context.x.accounts(100L).preimageRequests.contains(requestKey) shouldBe false
   }
 
   test("FORGET: returns OK for available3 case (count == 3 and expired)") {
     // Create context with high timeslot for expiration
-    val state = PartialState(
-      accounts = Map(100L -> createTestAccount(10000000L)),
-      stagingSet = mutable.ListBuffer.empty,
-      authQueue = mutable.ListBuffer.empty,
-      manager = 0L,
-      assigners = mutable.ListBuffer.empty,
-      delegator = 0L,
-      registrar = 0L,
-      alwaysAccers = mutable.Map.empty
-    )
-    val context = AccumulationContext(state, 100L, 100000L, JamBytes.zeros(32))
+    val context = createTestContextWith(100L, Map(100L -> createTestAccount(10000000L)), timeslot = 100000L)
 
     // Add request with count == 3 and expired (timeslots(1) < minHoldSlot)
-    // minHoldSlot = max(0, 100000 - 28800) = 71200
-    // timeslots(1) = 1000 < 71200, so expired
-    val hash = Array.fill[Byte](32)(0x42.toByte)
-    val key = PreimageKey(Hash(hash), 100)
-    context.x.accounts = context.x.accounts.updated(
-      100L,
-      context.x.accounts(100L).copy(
-        preimageRequests = context.x.accounts(100L).preimageRequests.updated(key, PreimageRequest(List(500L, 1000L, 2000L))) // count == 3, expired
-      )
-    )
+    withRequest(context, 100L, List(500L, 1000L, 2000L)) // count == 3, expired
 
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
 
-    val hashAddr = 0x10000
-    instance.writeBytes(hashAddr, hash)
-
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 100)
-
-    hostCalls.dispatch(HostCall.FORGET, instance)
-
-    ULong(instance.reg(7)) shouldBe HostCallResult.OK
+    forget(hostCalls, createMockInstance(), Self) shouldBe HostCallResult.OK
 
     // Verify timeslots were updated to [t2, now] per GP available3 case
-    val updatedRequest = context.x.accounts(100L).preimageRequests.get(key)
+    val updatedRequest = context.x.accounts(100L).preimageRequests.get(requestKey)
     updatedRequest shouldBe defined
     updatedRequest.get.requestedAt.size shouldBe 2
     updatedRequest.get.requestedAt(0) shouldBe 2000L // Original t2
@@ -216,30 +124,10 @@ class ForgetHostCallSpec extends HostCallTestBase:
 
   test("FORGET: returns WHO when current service account not found") {
     // Create context where serviceIndex doesn't exist in accounts
-    val state = PartialState(
-      accounts = Map.empty, // No accounts!
-      stagingSet = mutable.ListBuffer.empty,
-      authQueue = mutable.ListBuffer.empty,
-      manager = 0L,
-      assigners = mutable.ListBuffer.empty,
-      delegator = 0L,
-      registrar = 0L,
-      alwaysAccers = mutable.Map.empty
-    )
-    val context = AccumulationContext(state, 100L, 1000L, JamBytes.zeros(32))
+    val context = createTestContextWith(100L, Map.empty)
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
 
-    val hash = Array.fill[Byte](32)(0x42.toByte)
-    val hashAddr = 0x10000
-    instance.writeBytes(hashAddr, hash)
-
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 100)
-
-    hostCalls.dispatch(HostCall.FORGET, instance)
-
-    ULong(instance.reg(7)) shouldBe HostCallResult.WHO
+    forget(hostCalls, createMockInstance(), Self) shouldBe HostCallResult.WHO
   }
 
   test("FORGET: returns HUH when z >= 2^32, even with an unreadable hash pointer") {
@@ -249,12 +137,93 @@ class ForgetHostCallSpec extends HostCallTestBase:
 
     // No hash written at hashAddr, and hashAddr is out of the mapped memory
     // range -- if the HUH-z guard did not run FIRST, this would panic.
-    val hashAddr = 0x7fffffff
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 0x100000000L) // z = 2^32, not in bloblength
+    instance.setReg(7, Self)
+    instance.setReg(8, 0x7fffffff)
+    instance.setReg(9, 0x100000000L) // z = 2^32, not in bloblength
 
     noException should be thrownBy hostCalls.dispatch(HostCall.FORGET, instance)
 
+    // With minHoldSlot = 0 and timeslots[1] = 999 >= 0, isAvailable3 is false
     ULong(instance.reg(7)) shouldBe HostCallResult.HUH
     context.x.accounts(100L).preimageRequests shouldBe empty
+  }
+
+
+  test("FORGET by the supervisor expunges the junior's request and marks the junior modified") {
+    val context = createSupervisorContext()
+    val unsolicited = context.x.accounts(200L).info
+    context.x.accounts = context.x.accounts.updated(
+      200L,
+      context.x.accounts(200L).copy(info =
+        unsolicited.copy(items = unsolicited.items + 2, bytesUsed = unsolicited.bytesUsed + 81 + 100)
+      )
+    )
+    withRequest(context, 200L, List.empty)
+    val infoKey = StateKey.computePreimageInfoStateKey(200L, 100L, JamBytes(hash))
+    context.writeRawData(infoKey, StateKey.encodePreimageInfoValue(List.empty))
+    val supervisorBefore = context.x.accounts(100L)
+
+    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
+
+    forget(hostCalls, createMockInstance(), 200L) shouldBe HostCallResult.OK
+
+    val junior = context.x.accounts(200L)
+    junior.preimageRequests.contains(requestKey) shouldBe false
+    junior.info shouldBe unsolicited
+    context.readRawData(infoKey) shouldBe None
+    context.x.accounts(100L) shouldBe supervisorBefore
+    context.modifiedAccounts shouldBe Set(200L)
+  }
+
+  test("FORGET by the supervisor marks an available request of the junior as unrequested") {
+    val context = createSupervisorContext()
+    withRequest(context, 200L, List(500L))
+    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
+
+    forget(hostCalls, createMockInstance(), 200L) shouldBe HostCallResult.OK
+
+    context.x.accounts(200L).preimageRequests.get(requestKey) shouldBe Some(PreimageRequest(List(500L, context.timeslot)))
+    context.modifiedAccounts shouldBe Set(200L)
+  }
+
+  test("FORGET of a service the caller does not supervise is HUH") {
+    val context = createSupervisorContext()
+    withRequest(context, 300L, List.empty)
+    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
+    forget(hostCalls, createMockInstance(), 300L) shouldBe HostCallResult.HUH
+    context.x.accounts(300L).preimageRequests.contains(requestKey) shouldBe true
+    context.modifiedAccounts shouldBe empty
+
+    val asJunior = createSupervisorContext(caller = 200L)
+    withRequest(asJunior, 100L, List.empty)
+    val juniorCalls = new AccumulationHostCalls(asJunior, List.empty, testConfig)
+    forget(juniorCalls, createMockInstance(), 100L) shouldBe HostCallResult.HUH
+    asJunior.x.accounts(100L).preimageRequests.contains(requestKey) shouldBe true
+    asJunior.modifiedAccounts shouldBe empty
+  }
+
+  test("FORGET of a missing service is WHO") {
+    val context = createSupervisorContext()
+    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
+
+    forget(hostCalls, createMockInstance(), 999L) shouldBe HostCallResult.WHO
+    context.modifiedAccounts shouldBe empty
+  }
+
+  test("FORGET checks z, then the hash, then the service (HUH, panic, WHO)") {
+    val context = createSupervisorContext()
+    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
+
+    val badZ = createMockInstance()
+    badZ.setReg(7, 999L)
+    badZ.setReg(8, UnmappedAddr)
+    badZ.setReg(9, 0x100000000L)
+    hostCalls.dispatch(HostCall.FORGET, badZ)
+    ULong(badZ.reg(7)) shouldBe HostCallResult.HUH
+
+    val badHash = createMockInstance()
+    badHash.setReg(7, 999L)
+    badHash.setReg(8, UnmappedAddr)
+    badHash.setReg(9, 100)
+    an[io.forge.jam.protocol.HostCallPanic] should be thrownBy hostCalls.dispatch(HostCall.FORGET, badHash)
   }

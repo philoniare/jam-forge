@@ -6,7 +6,7 @@ import io.forge.jam.protocol.accumulation._
 import spire.math.ULong
 
 /**
- * Tests for PROVIDE (26) host call.
+ * Tests for PROVIDE (28) host call.
  * Provides preimage for another service.
  */
 class ProvideHostCallSpec extends HostCallTestBase:
@@ -357,10 +357,11 @@ class ProvideHostCallSpec extends HostCallTestBase:
 
       instance.writeBytes(0x10000, Array.fill[Byte](8)(1))
       instance.writeBytes(0x20000, Array.fill[Byte](8)(2))
-      instance.setReg(7, 0x10000) // key addr
-      instance.setReg(8, keyLen)
-      instance.setReg(9, 0x20000) // value addr
-      instance.setReg(10, valueLen)
+      instance.setReg(7, -1L)
+      instance.setReg(8, 0x10000) // key addr
+      instance.setReg(9, keyLen)
+      instance.setReg(10, 0x20000) // value addr
+      instance.setReg(11, valueLen)
 
       withClue(s"keyLen=0x${keyLen.toHexString} valueLen=0x${valueLen.toHexString}: ") {
         val ex = intercept[io.forge.jam.protocol.HostCallPanic] {

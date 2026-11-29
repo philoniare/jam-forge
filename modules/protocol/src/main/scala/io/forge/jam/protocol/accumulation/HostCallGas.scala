@@ -143,6 +143,8 @@ object HostCallGas:
 
   val CgasU: Long = 1028L
 
+  val CgasV: Long = 1000L
+
   val CgasT: Long = 575L
 
   val CgasJ: Long = 458L

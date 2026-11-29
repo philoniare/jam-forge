@@ -56,7 +56,8 @@ final case class DeferredTransfer(
     destination: Long,
     amount: Long,
     memo: JamBytes,
-    gasLimit: Long
+    gasLimit: Long,
+    destSupervisor: Boolean = false
 )
 
 /** Accumulation input - union of OperandTuple or DeferredTransfer
@@ -110,16 +111,18 @@ object AccumulationOperand:
       val variant = JamCodecs.encodeCompactInteger(1)
       val source = JamCodecs.encodeU32LE(UInt(transfer.source.toInt))
       val destination = JamCodecs.encodeU32LE(UInt(transfer.destination.toInt))
+      val destSupervisor: Int = if transfer.destSupervisor then 1 else 0
       val amount = JamCodecs.encodeU64LE(ULong(transfer.amount))
       val memo = transfer.memo.toArray
       val gasLimit = JamCodecs.encodeU64LE(ULong(transfer.gasLimit))
       val out = new java.io.ByteArrayOutputStream(
-        variant.length + source.length + destination.length + amount.length +
+        variant.length + source.length + destination.length + 1 + amount.length +
           memo.length + gasLimit.length
       )
       out.write(variant, 0, variant.length)
       out.write(source, 0, source.length)
       out.write(destination, 0, destination.length)
+      out.write(destSupervisor)
       out.write(amount, 0, amount.length)
       out.write(memo)
       out.write(gasLimit, 0, gasLimit.length)
@@ -169,6 +172,12 @@ final case class ServiceAccount(
 )
 
 object ServiceAccount:
+  def effectiveSupervisor(accounts: scala.collection.Map[Long, ServiceAccount], s: Long): Long =
+    val info = accounts(s).info
+    accounts.get(info.supervisor) match
+      case Some(u) if u.info.creationSlot == info.supervisorCreationSlot => info.supervisor
+      case _                                                             => s
+
   /** Create an empty service account with default values.
     */
   def empty(info: ServiceInfo): ServiceAccount =
@@ -339,10 +348,17 @@ final class AccumulationContext(
     var yieldCheckpoint: Option[JamBytes] = None,
     var nextAccountIndex: Long = constants.Cminpublicindex,
     val minPublicServiceIndex: Long = constants.Cminpublicindex,
-    val storageView: Option[ServiceStorageView] = None
+    val storageView: Option[ServiceStorageView] = None,
+    initialModifiedAccounts: Set[Long] = Set.empty
 ):
 
   storageView.foreach(_.savepoint())
+
+  var modifiedAccounts: Set[Long] = initialModifiedAccounts
+
+  var modifiedAccountsCheckpoint: Set[Long] = initialModifiedAccounts
+
+  def markModified(ids: Long*): Unit = modifiedAccounts = modifiedAccounts ++ ids
 
   private var _y: PartialState = initialY
   private var ySnapshotPending: Boolean = initialY == null
@@ -372,19 +388,6 @@ final class AccumulationContext(
       case Some(v) => v.getByStateKey(stateKey)
       case None    => x.rawServiceDataByStateKey.get(stateKey)
 
-  /** Reads another service's data as it was at the start of this accpar batch: writes
-    * of earlier batches are visible, writes of services in the same batch are not.
-    */
-  def readRawDataFor(
-      ownerServiceId: Long,
-      stateKey: JamBytes
-  ): Option[JamBytes] =
-    if ownerServiceId == serviceIndex then readRawData(stateKey)
-    else
-      storageView match
-        case Some(v) => v.getAtBatchStart(stateKey)
-        case None    => x.rawServiceDataByStateKey.get(stateKey)
-
   def writeRawData(stateKey: JamBytes, value: JamBytes): Unit =
     storageView match
       case Some(v) => v.putByStateKey(stateKey, value)
@@ -406,6 +409,7 @@ final class AccumulationContext(
     _y = x.deepCopy()
     ySnapshotPending = false
     yieldCheckpoint = yieldHash
+    modifiedAccountsCheckpoint = modifiedAccounts
     provisionsCheckpoint.clear()
     provisionsCheckpoint ++= provisions
     deferredTransfersCheckpoint.clear()
@@ -447,6 +451,13 @@ final class AccumulationContext(
           ExitReason.INVALID_CODE =>
         provisionsCheckpoint.toSet
       case _ => provisions.toSet
+
+  def getModifiedAccounts(exitReason: ExitReason): Set[Long] =
+    exitReason match
+      case ExitReason.PANIC | ExitReason.OUT_OF_GAS | ExitReason.PAGE_FAULT |
+          ExitReason.INVALID_CODE =>
+        modifiedAccountsCheckpoint
+      case _ => modifiedAccounts
 
   /** Get deferred transfers based on exit reason. On exceptional termination
     * (panic, out of gas, page fault, invalid code), use checkpoint transfers.
@@ -515,5 +526,6 @@ final case class AccumulationOneResult(
     deferredTransfers: List[DeferredTransfer],
     yieldHash: Option[JamBytes],
     gasUsed: Long,
-    provisions: Set[(Long, JamBytes)]
+    provisions: Set[(Long, JamBytes)],
+    modifiedAccounts: Set[Long] = Set.empty
 )

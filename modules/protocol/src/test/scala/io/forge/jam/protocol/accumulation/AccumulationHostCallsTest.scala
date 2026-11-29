@@ -114,10 +114,10 @@ class MockPvmInstance(
  *
  * - gas(0): Returns remaining gas in r7
  * - read(4)/write(5): Storage operations with balance threshold
- * - checkpoint(18): State is properly saved and restored on panic
- * - transfer(21): Deferred transfer queuing with validation
- * - new(19): Service creation with index calculation
- * - query(23)/solicit(24)/forget(25): Preimage lifecycle
+ * - checkpoint(19): State is properly saved and restored on panic
+ * - transfer(22): Deferred transfer queuing with validation
+ * - new(20): Service creation with index calculation
+ * - query(24)/solicit(25)/forget(26): Preimage lifecycle
  */
 class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
 
@@ -200,8 +200,8 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     instance.setReg(9, 0L)
     instance.setReg(12, 0L)
     hostCalls.getGasCost(HostCall.READ, instance) shouldBe 2407L
-    instance.setReg(8, 0L)
-    instance.setReg(10, 0L)
+    instance.setReg(9, 0L)
+    instance.setReg(11, 0L)
     hostCalls.getGasCost(HostCall.WRITE, instance) shouldBe 2442L
     hostCalls.getGasCost(HostCall.CHECKPOINT, instance) shouldBe 103L
   }
@@ -219,9 +219,8 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
 
-    // Set gas limit in r9
     val gasLimit = 5000L
-    instance.setReg(9, gasLimit)
+    instance.setReg(11, gasLimit)
 
     hostCalls.getGasCost(HostCall.TRANSFER, instance) shouldBe 575L
   }
@@ -273,10 +272,12 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
       val hostCalls = new AccumulationHostCalls(freshContext(), List.empty, testConfig)
       val instance = createMockInstance(initialGas)
       instance.writeBytes(memoAddr, new Array[Byte](128))
-      instance.setReg(7, dest)
-      instance.setReg(8, amount)
-      instance.setReg(9, gasLimit)
-      instance.setReg(10, memoAddr)
+      instance.setReg(7, -1L)
+      instance.setReg(8, dest)
+      instance.setReg(9, 0L)
+      instance.setReg(10, amount)
+      instance.setReg(11, gasLimit)
+      instance.setReg(12, memoAddr)
       val preCharge = hostCalls.getGasCost(HostCall.TRANSFER, instance)
       instance.setGas(instance.gas - preCharge)
       hostCalls.dispatch(HostCall.TRANSFER, instance)
@@ -287,7 +288,6 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     okResult shouldBe HostCallResult.OK
     okConsumed shouldBe (575L + 50L)
 
-    // WHO (destination missing): t = 0 -> net exactly 575, r9 NOT charged.
     val (whoResult, whoConsumed) = runTransfer(999L, amount = 100L, gasLimit = 50L)
     whoResult shouldBe HostCallResult.WHO
     whoConsumed shouldBe 575L
@@ -303,10 +303,9 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
   }
 
   // ===========================================================================
-  // Test 2: write(4) - Storage operations with balance threshold
   // ===========================================================================
 
-  test("write(4) should store value and return NONE for new key") {
+  test("write(5) should store value and return NONE for new key") {
     val context = createTestContext(balance = 10000000L) // Large balance to avoid threshold issues
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
@@ -323,11 +322,11 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     val valueAddr = 0x10100
     instance.writeBytes(valueAddr, value)
 
-    // Set registers: r7=keyAddr, r8=keyLen, r9=valueAddr, r10=valueLen
-    instance.setReg(7, keyAddr)
-    instance.setReg(8, key.length)
-    instance.setReg(9, valueAddr)
-    instance.setReg(10, value.length)
+    instance.setReg(7, -1L)
+    instance.setReg(8, keyAddr)
+    instance.setReg(9, key.length)
+    instance.setReg(10, valueAddr)
+    instance.setReg(11, value.length)
 
     // Call write host call
     hostCalls.dispatch(HostCall.WRITE, instance)
@@ -340,7 +339,7 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     storedValue shouldBe Some(JamBytes(value))
   }
 
-  test("write(4) should return FULL when balance threshold exceeded") {
+  test("write(5) should return FULL when balance threshold exceeded") {
     // Create context with very low balance
     val serviceIndex = 100L
     val info = ServiceInfo(
@@ -392,10 +391,11 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     val valueAddr = 0x20000
     instance.writeBytes(valueAddr, value)
 
-    instance.setReg(7, keyAddr)
-    instance.setReg(8, key.length)
-    instance.setReg(9, valueAddr)
-    instance.setReg(10, value.length)
+    instance.setReg(7, -1L)
+    instance.setReg(8, keyAddr)
+    instance.setReg(9, key.length)
+    instance.setReg(10, valueAddr)
+    instance.setReg(11, value.length)
 
     hostCalls.dispatch(HostCall.WRITE, instance)
 
@@ -404,10 +404,9 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
   }
 
   // ===========================================================================
-  // Test 3: checkpoint(17) - State properly saved and restored
   // ===========================================================================
 
-  test("checkpoint(17) should copy x state to y and return remaining gas") {
+  test("checkpoint(19) should copy x state to y and return remaining gas") {
     val context = createTestContext()
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val currentGas = 12345L
@@ -454,10 +453,9 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
   }
 
   // ===========================================================================
-  // Test 4: transfer(20) - Deferred transfer queuing with validation
   // ===========================================================================
 
-  test("transfer(20) should queue deferred transfer on success") {
+  test("transfer(22) should queue deferred transfer on success") {
     // Create context with two accounts
     val sourceId = 100L
     val destId = 200L
@@ -518,14 +516,15 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     for i <- 0 until 128 do memo(i) = i.toByte
     instance.writeBytes(memoAddr, memo)
 
-    // Set registers: r7=dest, r8=amount, r9=gasLimit, r10=memoAddr
     val transferAmount = 500L
     val transferGasLimit = 100L // Must be >= destAccount.minMemoGas (50)
 
-    instance.setReg(7, destId)
-    instance.setReg(8, transferAmount)
-    instance.setReg(9, transferGasLimit)
-    instance.setReg(10, memoAddr)
+    instance.setReg(7, -1L)
+    instance.setReg(8, destId)
+    instance.setReg(9, 0L)
+    instance.setReg(10, transferAmount)
+    instance.setReg(11, transferGasLimit)
+    instance.setReg(12, memoAddr)
 
     hostCalls.dispatch(HostCall.TRANSFER, instance)
 
@@ -539,12 +538,14 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     transfer.destination shouldBe destId
     transfer.amount shouldBe transferAmount
     transfer.gasLimit shouldBe transferGasLimit
+    transfer.memo shouldBe JamBytes(memo)
+    transfer.destSupervisor shouldBe false
 
     // Source balance should be deducted
     context.x.accounts(sourceId).info.balance shouldBe (10000L - transferAmount)
   }
 
-  test("transfer(20) should return WHO if destination does not exist") {
+  test("transfer(22) should return WHO if destination does not exist") {
     val context = createTestContext()
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
@@ -554,17 +555,19 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     instance.writeBytes(memoAddr, new Array[Byte](128))
 
     // Set destination to non-existent account
-    instance.setReg(7, 999L) // Non-existent
-    instance.setReg(8, 100L) // amount
-    instance.setReg(9, 50L) // gasLimit
-    instance.setReg(10, memoAddr)
+    instance.setReg(7, -1L)
+    instance.setReg(8, 999L) // Non-existent
+    instance.setReg(9, 0L)
+    instance.setReg(10, 100L) // amount
+    instance.setReg(11, 50L) // gasLimit
+    instance.setReg(12, memoAddr)
 
     hostCalls.dispatch(HostCall.TRANSFER, instance)
 
     ULong(instance.reg(7)) shouldBe HostCallResult.WHO
   }
 
-  test("transfer(20) should return LOW if gasLimit < destination.minMemoGas") {
+  test("transfer(22) should return LOW if gasLimit < destination.minMemoGas") {
     // Create destination account with high minMemoGas
     val sourceId = 100L
     val destId = 200L
@@ -608,10 +611,12 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     val memoAddr = 0x10000
     instance.writeBytes(memoAddr, new Array[Byte](128))
 
-    instance.setReg(7, destId)
-    instance.setReg(8, 100L) // amount
-    instance.setReg(9, 500L) // gasLimit < minMemoGas (1000)
-    instance.setReg(10, memoAddr)
+    instance.setReg(7, -1L)
+    instance.setReg(8, destId)
+    instance.setReg(9, 0L)
+    instance.setReg(10, 100L) // amount
+    instance.setReg(11, 500L) // gasLimit < minMemoGas (1000)
+    instance.setReg(12, memoAddr)
 
     hostCalls.dispatch(HostCall.TRANSFER, instance)
 
@@ -619,26 +624,27 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
   }
 
   // ===========================================================================
-  // Test 5: new(18) - Service creation with index calculation
   // ===========================================================================
 
-  test("new(18) should create new service account and return service ID") {
+  test("new(20) should create new service account and return service ID") {
     val context = createTestContext(balance = 10000000L) // Large balance
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
 
-    // Write code hash to memory
     val codeHash = Array.fill[Byte](32)(0xab.toByte)
-    val codeHashAddr = 0x10000
-    instance.writeBytes(codeHashAddr, codeHash)
+    val description = java.nio.ByteBuffer.allocate(60).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    description.put(codeHash)
+    description.putInt(1000) // code length for preimage info
+    description.putLong(100L) // minAccumulateGas
+    description.putLong(50L) // minMemoGas
+    description.putLong(0L) // gratisStorage
+    val descriptionAddr = 0x10000
+    instance.writeBytes(descriptionAddr, description.array())
 
-    // Set registers: r7=codeHashAddr, r8=codeLen, r9=minAccGas, r10=minMemoGas, r11=gratisStorage, r12=requestedId
-    instance.setReg(7, codeHashAddr)
-    instance.setReg(8, 1000) // code length for preimage info
-    instance.setReg(9, 100L) // minAccumulateGas
-    instance.setReg(10, 50L) // minMemoGas
-    instance.setReg(11, 0L) // gratisStorage
-    instance.setReg(12, 0L) // requestedServiceId (not registrar, so ignored)
+    instance.setReg(7, -1L)
+    instance.setReg(8, 0L) // requestedServiceId (not registrar, so ignored)
+    instance.setReg(9, 0L)
+    instance.setReg(10, descriptionAddr)
 
     hostCalls.dispatch(HostCall.NEW, instance)
 
@@ -654,13 +660,14 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     newAccount.info.minItemGas shouldBe 100L
     newAccount.info.minMemoGas shouldBe 50L
     newAccount.info.parentService shouldBe 100L // Creator's service ID
+    newAccount.info.supervisor shouldBe 100L
+    newAccount.info.codeHash shouldBe Hash(codeHash)
   }
 
   // ===========================================================================
-  // Test 6: query(22)/solicit(23)/forget(24) - Preimage lifecycle
   // ===========================================================================
 
-  test("query(22) should return NONE when preimage not requested") {
+  test("query(24) should return NONE when preimage not requested") {
     val context = createTestContext()
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
@@ -670,16 +677,16 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     val hashAddr = 0x10000
     instance.writeBytes(hashAddr, hash)
 
-    // Set registers: r7=hashAddr, r8=length
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 100) // preimage length
+    instance.setReg(7, -1L)
+    instance.setReg(8, hashAddr)
+    instance.setReg(9, 100) // preimage length
 
     hostCalls.dispatch(HostCall.QUERY, instance)
 
     ULong(instance.reg(7)) shouldBe HostCallResult.NONE
   }
 
-  test("solicit(23) should create preimage request and query should find it") {
+  test("solicit(25) should create preimage request and query should find it") {
     val context = createTestContext(balance = 10000000L)
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
@@ -689,26 +696,27 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     val hashAddr = 0x10000
     instance.writeBytes(hashAddr, hash)
 
-    // Solicit: r7=hashAddr, r8=length
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 100)
+    instance.setReg(7, -1L)
+    instance.setReg(8, hashAddr)
+    instance.setReg(9, 100)
 
     hostCalls.dispatch(HostCall.SOLICIT, instance)
     ULong(instance.reg(7)) shouldBe HostCallResult.OK
 
     // Now query should find it
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 100)
+    instance.setReg(7, -1L)
+    instance.setReg(8, hashAddr)
+    instance.setReg(9, 100)
 
     hostCalls.dispatch(HostCall.QUERY, instance)
 
     // Should return count in r7 low bits (0 for newly solicited, not yet available)
     val r7Value = ULong(instance.reg(7))
-    val count = r7Value.toLong & 0xffffffffL
-    count shouldBe 0 // Empty list initially
+    r7Value should not be HostCallResult.NONE
+    r7Value shouldBe ULong(0L) // Empty list initially
   }
 
-  test("forget(24) should expunge preimage with count 0") {
+  test("forget(26) should expunge preimage with count 0") {
     val context = createTestContext(balance = 10000000L)
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
@@ -718,8 +726,9 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     val hashAddr = 0x10000
     instance.writeBytes(hashAddr, hash)
 
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 100)
+    instance.setReg(7, -1L)
+    instance.setReg(8, hashAddr)
+    instance.setReg(9, 100)
     hostCalls.dispatch(HostCall.SOLICIT, instance)
     ULong(instance.reg(7)) shouldBe HostCallResult.OK
 
@@ -728,8 +737,9 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     context.x.accounts(100L).preimageRequests.contains(key) shouldBe true
 
     // Now forget (count is 0, so should expunge)
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 100)
+    instance.setReg(7, -1L)
+    instance.setReg(8, hashAddr)
+    instance.setReg(9, 100)
     hostCalls.dispatch(HostCall.FORGET, instance)
     ULong(instance.reg(7)) shouldBe HostCallResult.OK
 
@@ -738,10 +748,9 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
   }
 
   // ===========================================================================
-  // Test 7: read(3) - Storage read operations
   // ===========================================================================
 
-  test("read(3) should return NONE for non-existent key") {
+  test("read(4) should return NONE for non-existent key") {
     val context = createTestContext()
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
@@ -764,7 +773,7 @@ class AccumulationHostCallsTest extends AnyFunSuite with Matchers:
     ULong(instance.reg(7)) shouldBe HostCallResult.NONE
   }
 
-  test("read(3) should return NONE for non-existent service") {
+  test("read(4) should return NONE for non-existent service") {
     val context = createTestContext()
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
