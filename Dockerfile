@@ -91,6 +91,19 @@ USER 10001:10001
 # Usage: <image> --chain toaster run [options]
 ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "-Djam.pvm.recompiler.lib=/app/lib/libpvm_recompiler.so", "-jar", "/app/jam-node.jar"]
 
+# M2 conformance image, built only on request: docker build --target m2 -t jam-forge-m2 .
+# The node image behind an entrypoint that reads paritytech/jam-m2-conformance's JAM_M2_* environment; see
+# docker/m2-entrypoint.sh. The harness hands the node host paths, so mount its session directory at the same path and
+# run as a user that can write to it:
+#   JAM_M2_IMAGE="--rm -i -e JAM_M2_WATCH_STDIN=1 --user $(id -u):$(id -g) -v $PWD/sessions:$PWD/sessions <image>"
+FROM node AS m2
+
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends jq && rm -rf /var/lib/apt/lists/*
+COPY --chmod=755 docker/m2-entrypoint.sh /app/m2-entrypoint.sh
+USER 10001:10001
+ENTRYPOINT ["/app/m2-entrypoint.sh"]
+
 # Stage 3: Runtime image (default target: the conformance fuzz target)
 FROM azul/zulu-openjdk:24.0.2-24.32-jdk-crac
 
