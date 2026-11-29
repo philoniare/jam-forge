@@ -1,7 +1,7 @@
 package io.forge.jam.protocol.preimage
 
 import io.forge.jam.core.JamBytes.compareUnsigned
-import io.forge.jam.core.{JamBytes, Hashing, StfResult}
+import io.forge.jam.core.{JamBytes, StfResult}
 import io.forge.jam.core.primitives.Hash
 import io.forge.jam.core.types.extrinsic.Preimage
 import io.forge.jam.core.types.preimage.PreimageHash
@@ -98,7 +98,7 @@ object PreimageTransition:
     else
       val unneeded = preimages.exists { submission =>
         val serviceId = submission.requester.toLong
-        val hash = Hashing.blake2b256(submission.blob).bytes
+        val hash = submission.hash.bytes
         val length = submission.blob.length
         !isProvidable(serviceId, hash, length)
       }
@@ -128,7 +128,7 @@ object PreimageTransition:
 
     for submission <- input.preimages do
       val serviceId = submission.requester.toLong
-      val hash = Hashing.blake2b256(submission.blob).bytes
+      val hash = submission.hash.bytes
       val length = submission.blob.length
 
       val infoStateKey =
@@ -190,7 +190,7 @@ object PreimageTransition:
         account
       else
         val hashesAndLengths = submissionsForAccount.map { submission =>
-          val hash = Hashing.blake2b256(submission.blob).bytes
+          val hash = submission.hash.bytes
           (hash, submission.blob.length.toLong, submission)
         }
 

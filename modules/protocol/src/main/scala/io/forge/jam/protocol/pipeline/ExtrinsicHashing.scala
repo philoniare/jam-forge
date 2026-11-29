@@ -23,7 +23,7 @@ object ExtrinsicHashing:
     // Each preimage contributes E_4(service) ++ hash(data)
     val preimageItems = ex.preimages.map { p =>
       io.forge.jam.core.codec.codecs.uint32L.encode(p.requester.toLong & 0xffffffffL) ++
-        Hashing.blake2b256(p.blob.toArray).bytes
+        p.hash.bytes
     }
     val preimagesEncoded =
       Array.concat(compactInt.encode(preimageItems.length) +: preimageItems*)

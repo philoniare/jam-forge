@@ -68,9 +68,14 @@ final class RocksDbTrieBackend private (
     if settings.manualWalFlush then
       unflushed.set(0L)
       db.flushWal(false)
-  private val nodeCache = new RocksDbTrieBackend.HashCache[TrieNode](RocksDbTrieBackend.NodeCacheSlots)
+  private val nodeCache =
+    new RocksDbTrieBackend.HashCache[TrieNode](RocksDbTrieBackend.NodeCacheSlots, settings.cacheWays)
+  private val nodeReads = new java.util.concurrent.atomic.LongAdder
 
-  private val valueCache = new RocksDbTrieBackend.HashCache[JamBytes](RocksDbTrieBackend.ValueCacheSlots)
+  def nodeDbReads: Long = nodeReads.sum()
+
+  private val valueCache =
+    new RocksDbTrieBackend.HashCache[JamBytes](RocksDbTrieBackend.ValueCacheSlots, settings.cacheWays)
   private val valueDbReads = new java.util.concurrent.atomic.LongAdder
 
   def rawValueDbReads: Long = valueDbReads.sum()
@@ -303,6 +308,7 @@ final class RocksDbTrieBackend private (
     val cached = nodeCache.get(hash)
     if cached != null then Some(cached)
     else
+      nodeReads.increment()
       val bytes = db.get(nodesCf, key(hash))
       if bytes == null then None
       else
@@ -704,7 +710,8 @@ object RocksDbTrieBackend:
       blobValues: Boolean = false,
       backgroundJobs: Int = 0,
       subcompactions: Int = 0,
-      storageThreads: Int = 0
+      storageThreads: Int = 0,
+      cacheWays: Int = 2
   )
 
   object Settings:
@@ -718,6 +725,7 @@ object RocksDbTrieBackend:
     val BackgroundJobsProperty = "jam.db.backgroundJobs"
     val SubcompactionsProperty = "jam.db.subcompactions"
     val StorageThreadsProperty = "jam.db.storageThreads"
+    val CacheWaysProperty = "jam.db.cacheWays"
 
     val process: ProcessSettings[Settings] = new ProcessSettings(lookup =>
       val defaults = Settings()
@@ -741,7 +749,8 @@ object RocksDbTrieBackend:
         blobValues = flag(BlobValuesProperty, defaults.blobValues),
         backgroundJobs = count(BackgroundJobsProperty, defaults.backgroundJobs),
         subcompactions = count(SubcompactionsProperty, defaults.subcompactions),
-        storageThreads = count(StorageThreadsProperty, defaults.storageThreads)
+        storageThreads = count(StorageThreadsProperty, defaults.storageThreads),
+        cacheWays = if count(CacheWaysProperty, defaults.cacheWays) == 1 then 1 else 2
       )
     )
 
@@ -971,22 +980,51 @@ object RocksDbTrieBackend:
    * A direct-mapped cache of decoded nodes. Nodes are content-addressed and immutable, so an entry can only go stale
    * by its node being deleted, which gc and clear handle by evicting it.
    */
-  private final class HashCache[V <: AnyRef](slots: Int):
+  private[db] final class HashCache[V <: AnyRef](slots: Int, ways: Int = 2):
+    require(slots >= 2 && (slots & (slots - 1)) == 0, "slots must be a power of two")
+    require(ways == 1 || ways == 2, "ways must be 1 or 2")
     private final class Entry(val hash: Hash, val held: V)
     private val entries = new java.util.concurrent.atomic.AtomicReferenceArray[Entry](slots)
-    private val mask = slots - 1
+    private val paired = ways == 2
+    private val shift = if paired then 1 else 0
+    private val setMask = (slots >> shift) - 1
+    private val turn = if paired then new Array[Byte](slots >> 1) else Array.emptyByteArray
 
     /** The cached node, or null. */
     def get(hash: Hash): V | Null =
-      val e = entries.get(hash.hashCode & mask)
-      if e != null && e.hash == hash then e.held else null
+      val i = (hash.hashCode & setMask) << shift
+      val a = entries.get(i)
+      if a != null && a.hash == hash then a.held
+      else if !paired then null
+      else
+        val b = entries.get(i + 1)
+        if b != null && b.hash == hash then b.held else null
 
-    def put(hash: Hash, held: V): Unit = entries.set(hash.hashCode & mask, Entry(hash, held))
+    def put(hash: Hash, held: V): Unit =
+      val i = (hash.hashCode & setMask) << shift
+      if !paired then entries.set(i, Entry(hash, held))
+      else
+        val a = entries.get(i)
+        val b = entries.get(i + 1)
+        val slot =
+          if a != null && a.hash == hash then i
+          else if b != null && b.hash == hash then i + 1
+          else if a == null then i
+          else if b == null then i + 1
+          else
+            val set = i >> 1
+            val t = turn(set) & 1
+            turn(set) = (t ^ 1).toByte
+            i + t
+        entries.set(slot, Entry(hash, held))
 
     def remove(hash: Hash): Unit =
-      val i = hash.hashCode & mask
-      val e = entries.get(i)
-      if e != null && e.hash == hash then entries.compareAndSet(i, e, null)
+      val i = (hash.hashCode & setMask) << shift
+      val a = entries.get(i)
+      if a != null && a.hash == hash then entries.compareAndSet(i, a, null)
+      if paired then
+        val b = entries.get(i + 1)
+        if b != null && b.hash == hash then entries.compareAndSet(i + 1, b, null)
       ()
 
     def clear(): Unit =
@@ -1005,6 +1043,7 @@ object RocksDbTrieBackend:
       memory: RocksDbMemory = RocksDbMemory.shared,
       settings: Settings = Settings.process.current
   ): RocksDbTrieBackend =
+    require(settings.cacheWays == 1 || settings.cacheWays == 2, s"cacheWays must be 1 or 2, got ${settings.cacheWays}")
     RocksDB.loadLibrary()
     val resources = mutable.ArrayBuffer[AutoCloseable]()
     def own[A <: AutoCloseable](a: A): A =

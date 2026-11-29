@@ -13,7 +13,8 @@ class RocksDbTrieBackendSwitchedSpec extends RocksDbTrieBackendSpec:
     blobValues = !defaults.blobValues,
     backgroundJobs = if defaults.backgroundJobs == 0 then 4 else 0,
     subcompactions = if defaults.subcompactions == 0 then 2 else 0,
-    storageThreads = if defaults.storageThreads == 0 then 3 else 0
+    storageThreads = if defaults.storageThreads == 0 then 3 else 0,
+    cacheWays = if defaults.cacheWays == 2 then 1 else 2
   )
 
   override protected val memory: RocksDbMemory =

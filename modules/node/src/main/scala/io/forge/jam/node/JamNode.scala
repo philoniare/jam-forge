@@ -190,7 +190,7 @@ final class JamNode(
   telemetry.foreach { t =>
     pools.onDiscard(
       (g, reason) => t.guaranteeDiscarded(Telemetry.guaranteeOutline(g), reason),
-      (p, reason) => t.preimageDiscarded(io.forge.jam.core.Hashing.blake2b256(p.blob.toArray), p.blob.length.toLong, reason)
+      (p, reason) => t.preimageDiscarded(p.hash, p.blob.length.toLong, reason)
     )
   }
   private lazy val assurerKeysOf = new PerState[Hash, IndexedSeq[Array[Byte]]](root =>

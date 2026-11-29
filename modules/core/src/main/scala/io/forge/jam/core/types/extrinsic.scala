@@ -41,7 +41,8 @@ object extrinsic:
   final case class Preimage(
     requester: ServiceId,
     blob: JamBytes
-  )
+  ):
+    lazy val hash: Hash = io.forge.jam.core.Hashing.blake2b256(blob)
 
   object Preimage:
     given Codec[Preimage] =

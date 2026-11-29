@@ -49,25 +49,33 @@ object AuthorizationTransition:
     val queues = indexedQueues(preState.authQueues)
     val queueIndex = (input.slot % constants.Q).toInt
 
-    // Update pools for each core according to the Gray Paper formula
-    val updatedPools = preState.authPools.iterator.zipWithIndex.map {
-      case (pool, coreIndex) =>
-        // Step 1: F(c) - Remove consumed authorizers from the pool
-        // For each consumed auth, remove first matching hash from pool
-        val poolAfterRemoval = authsByCoreIndex.get(coreIndex) match
-          case None => pool
-          case Some(auths) =>
-            auths.foldLeft(pool) { (currentPool, auth) =>
-              val idx = currentPool.indexWhere(_ == auth.authHash)
-              if idx >= 0 then currentPool.take(idx) ++ currentPool.drop(idx + 1)
-              else currentPool
-            }
-
-        appendKeepingNewest(poolAfterRemoval, queues(coreIndex)(queueIndex))
-    }.toList
+    val updatedPools = List.newBuilder[List[Hash]]
+    var unchanged = true
+    var pools = preState.authPools
+    var coreIndex = 0
+    while pools.nonEmpty do
+      val pool = pools.head
+      // Step 1: F(c) - Remove consumed authorizers from the pool
+      // For each consumed auth, remove first matching hash from pool
+      val poolAfterRemoval =
+        if authsByCoreIndex.isEmpty then pool
+        else
+          authsByCoreIndex.get(coreIndex) match
+            case None => pool
+            case Some(auths) =>
+              auths.foldLeft(pool) { (currentPool, auth) =>
+                val idx = currentPool.indexWhere(_ == auth.authHash)
+                if idx >= 0 then currentPool.take(idx) ++ currentPool.drop(idx + 1)
+                else currentPool
+              }
+      val updated = appendKeepingNewest(poolAfterRemoval, queues(coreIndex)(queueIndex))
+      if !(updated eq pool) then unchanged = false
+      updatedPools += updated
+      pools = pools.tail
+      coreIndex += 1
 
     AuthState(
-      authPools = updatedPools,
+      authPools = if unchanged then preState.authPools else updatedPools.result(),
       authQueues = preState.authQueues
     )
 
@@ -80,7 +88,14 @@ object AuthorizationTransition:
       size += 1
       rest = rest.tail
     if allItem && size == constants.O then pool
-    else (pool :+ item).takeRight(constants.O)
+    else
+      val out = List.newBuilder[Hash]
+      var kept = if size >= constants.O then pool.drop(size + 1 - constants.O) else pool
+      while kept.nonEmpty do
+        out += kept.head
+        kept = kept.tail
+      out += item
+      out.result()
 
   private final class IndexedQueues(val source: List[List[Hash]], val queues: Vector[Vector[Hash]])
 

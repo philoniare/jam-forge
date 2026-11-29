@@ -153,9 +153,20 @@ object TrieBackedJamStateBridges:
   )
 
   object AccumulationBridge:
+    private final class StagedKeys(val queue: IndexedSeq[ValidatorKey], val keys: List[JamBytes])
+
+    @volatile private var lastStaged: StagedKeys = null
+
+    private def stagedKeys(queue: IndexedSeq[ValidatorKey]): List[JamBytes] =
+      val seen = lastStaged
+      if seen != null && (seen.queue eq queue) then seen.keys
+      else
+        val keys = queue.iterator.map(_.toJamBytes).toList
+        lastStaged = new StagedKeys(queue, keys)
+        keys
+
     def extract(view: TrieBackedJamState): AccumulationPreState =
-      val initStagingSet: List[JamBytes] =
-        view.validators.queue.map(_.toJamBytes).toList
+      val initStagingSet: List[JamBytes] = stagedKeys(view.validators.queue)
       val initAuthQueues: List[List[Hash]] = view.authQueues
 
       val state = AccumulationState(

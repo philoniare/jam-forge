@@ -224,6 +224,16 @@ class RocksDbTrieBackendSpec extends AnyFunSuite with Matchers:
     finally deleteRecursively(dir)
   }
 
+  test("a cache with other than one or two slots per hash is refused before the database is opened") {
+    val dir = Files.createTempDirectory("jam-rocksdb-test")
+    try
+      for ways <- List(0, 3) do
+        an[IllegalArgumentException] should be thrownBy
+          RocksDbTrieBackend.open(dir, settings = settings.copy(cacheWays = ways))
+      openBackend(dir).close()
+    finally deleteRecursively(dir)
+  }
+
   test("a node gc deletes is no longer served from the node cache") {
     withBackend { backend =>
       val node = TrieNode.branch(Hashing.blake2b256(JamBytes(Array[Byte](5))), Hash.zero)

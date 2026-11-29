@@ -110,7 +110,7 @@ final class PreimageService(
 
   def onImported(@annotation.unused head: ChainHead, block: Block): Unit =
     block.extrinsic.preimages.foreach { p =>
-      val hash = Hashing.blake2b256(p.blob.toArray)
+      val hash = p.hash
       announcedMeta.put(hash, (p.requester.toLong, p.blob.length.toLong))
     }
 

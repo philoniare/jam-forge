@@ -1,6 +1,6 @@
 package io.forge.jam.node
 
-import io.forge.jam.core.{Hashing, JamBytes}
+import io.forge.jam.core.JamBytes
 import io.forge.jam.core.primitives.Hash
 import io.forge.jam.core.types.block.Extrinsic
 import io.forge.jam.core.types.extrinsic.{AssuranceExtrinsic, GuaranteeExtrinsic, Preimage}
@@ -129,7 +129,7 @@ final class ExtrinsicPools(
 
   def addPreimage(p: Preimage): Unit =
     preimages.putIfAbsent(
-      (p.requester.toLong, Hashing.blake2b256(p.blob.toArray)),
+      (p.requester.toLong, p.hash),
       p
     )
 
@@ -303,7 +303,7 @@ final class ExtrinsicPools(
       assurances.remove((a.validatorIndex.toInt, a.anchor))
     }
     includedPreimages.foreach { p =>
-      discardPreimage((p.requester.toLong, Hashing.blake2b256(p.blob.toArray)), Telemetry.PreimageDiscard.ProvidedOnChain)
+      discardPreimage((p.requester.toLong, p.hash), Telemetry.PreimageDiscard.ProvidedOnChain)
     }
     // Assurances only ever anchor at the parent of the next block: drop stale.
     assurances.keySet.asScala.filterNot(_._2 == newBestHash).toList.foreach(assurances.remove)
@@ -318,7 +318,7 @@ final class ExtrinsicPools(
     abandoned.iterator.flatMap(_.guarantees).filterNot(g => reported(reportHashOf(g))).foreach(addGuarantee)
     abandoned.iterator.flatMap(_.preimages).filterNot(p => provided(preimageKey(p))).foreach(addPreimage)
 
-  private def preimageKey(p: Preimage): (Long, Hash) = (p.requester.toLong, Hashing.blake2b256(p.blob.toArray))
+  private def preimageKey(p: Preimage): (Long, Hash) = (p.requester.toLong, p.hash)
 
   def clearGuarantees(): Unit = guarantees.keySet.asScala.toList.foreach(discardGuarantee(_, Telemetry.GuaranteeDiscard.Other))
 
@@ -342,7 +342,7 @@ final class ExtrinsicPools(
   def pendingPreimages: List[Preimage] = preimages.values.asScala.toList
 
   def removePreimages(ps: Iterable[Preimage]): Unit =
-    ps.foreach(p => discardPreimage((p.requester.toLong, Hashing.blake2b256(p.blob.toArray)), Telemetry.PreimageDiscard.Other))
+    ps.foreach(p => discardPreimage((p.requester.toLong, p.hash), Telemetry.PreimageDiscard.Other))
 
   def removeAssurances(as: Iterable[AssuranceExtrinsic]): Unit =
     as.foreach(a => assurances.remove((a.validatorIndex.toInt, a.anchor), a))

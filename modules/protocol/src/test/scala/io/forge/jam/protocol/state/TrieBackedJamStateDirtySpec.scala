@@ -38,6 +38,22 @@ class TrieBackedJamStateDirtySpec extends AnyFunSuite with Matchers:
     view.dirtyComponents shouldBe 0
   }
 
+  test("the staged validator keys are made once for a decoded queue, and again when the queue changes") {
+    val (view, store) = freshView()
+    val first = AccumulationBridge.extract(view).initStagingSet
+    first shouldBe view.validators.queue.map(_.toJamBytes).toList
+    val again = TrieBackedJamState.at(store, store.currentRoot, config)
+    AccumulationBridge.extract(again).initStagingSet should be theSameInstanceAs first
+
+    val changed = view.validators.queue.reverse
+    changed should not be view.validators.queue
+    view.validators.queue = changed
+    val staged = AccumulationBridge.extract(view).initStagingSet
+    staged shouldBe changed.map(_.toJamBytes).toList
+    staged should not be first
+    AccumulationBridge.extract(TrieBackedJamState.at(store, store.currentRoot, config)).initStagingSet shouldBe first
+  }
+
   test("an equal but rebuilt value marks nothing dirty") {
     val (view, _) = freshView()
     view.psi = view.psi.copy()
