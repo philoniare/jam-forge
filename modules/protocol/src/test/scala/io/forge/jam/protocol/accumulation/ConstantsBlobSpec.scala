@@ -42,7 +42,7 @@ class ConstantsBlobSpec extends AnyFunSuite with Matchers:
     out.write(le(128L, 2))                                    // Cmaxpackagexts
     out.write(le(5L, 2))                                       // Cassurancetimeoutperiod
     // Cvalcount REMOVED (#514)
-    out.write(le(64_000L, 4))                                 // Cmaxauthcodesize
+    out.write(le(196_608L, 4))                                // Cmaxauthcodesize (GP #557: 192 KiB)
     out.write(le(13_791_360L, 4))                              // Cmaxbundlesize
     out.write(le(4_000_000L, 4))                               // Cmaxservicecodesize
     // Cecpiecesize REMOVED (#514)

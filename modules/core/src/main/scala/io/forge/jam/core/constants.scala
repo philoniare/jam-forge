@@ -91,8 +91,8 @@ object constants:
    */
   val Cmaxreportvarsize: Int = 48 * 1024
 
-  /** Cmaxauthcodesize: maximum size in bytes of an authorizer code blob. */
-  val Cmaxauthcodesize: Int = 64_000
+  /** Cmaxauthcodesize: maximum size in bytes of an authorizer code blob, 192 KiB (GP #557). */
+  val Cmaxauthcodesize: Int = 196_608
 
   /** Cmemosize: fixed size in bytes of a deferred-transfer memo. */
   val Cmemosize: Int = 128
