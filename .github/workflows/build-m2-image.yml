@@ -1,0 +1,173 @@
+name: Build M2 Image
+
+# Builds the jam-forge M2 conformance image (Dockerfile target `m2`) for linux/amd64 and pushes it to GHCR as
+# ghcr.io/<owner>/jam-forge-m2. The image runs jam-node as a validator from paritytech/jam-m2-conformance's JAM_M2_*
+# environment (docker/m2-entrypoint.sh).
+#
+# Before pushing, the image is run once under that contract against the dev genesis, as dev validator 5 with the
+# secrets the harness would hand it: the node must start, hold its on-chain keys, and stop when its stdin closes.
+#
+# Manual trigger only.
+
+on:
+    workflow_dispatch:
+        inputs:
+            tag:
+                description: 'Additional tag (default: short SHA)'
+                required: false
+                type: string
+            push:
+                description: 'Push to GHCR'
+                required: false
+                type: boolean
+                default: true
+
+concurrency:
+    group: build-m2-image-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            packages: write
+
+        steps:
+            -   name: Checkout code
+                uses: actions/checkout@v7
+                with:
+                    submodules: recursive
+
+            -   name: Name the image
+                run: |
+                    owner="${GITHUB_REPOSITORY_OWNER,,}"
+                    sha="$(git rev-parse --short HEAD)"
+                    tag="${{ inputs.tag }}"
+                    image="ghcr.io/${owner}/jam-forge-m2"
+                    {
+                        echo "IMAGE=${image}:${sha}"
+                        echo "IMAGE_LATEST=${image}:latest"
+                        echo "IMAGE_EXTRA=${tag:+${image}:${tag}}"
+                        echo "GIT_SHA=${sha}"
+                    } >>"$GITHUB_ENV"
+
+            -   name: Build image
+                run: |
+                    docker build \
+                        --platform linux/amd64 \
+                        --pull \
+                        --target m2 \
+                        --build-arg GIT_SHA="${GIT_SHA}" \
+                        --build-arg BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                        --label org.opencontainers.image.revision="${GIT_SHA}" \
+                        --label org.opencontainers.image.source="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+                        -t "$IMAGE" \
+                        -f Dockerfile \
+                        .
+                    docker run --rm "$IMAGE" --version
+
+            -   name: Smoke test the JAM_M2 contract
+                run: |
+                    set -euo pipefail
+                    dir="$RUNNER_TEMP/m2"
+                    mkdir -p "$dir"
+                    user="$(id -u):$(id -g)"
+
+                    # Without JAM_M2 the arguments reach jam-node unchanged: dump the dev genesis with it.
+                    docker run --rm --user "$user" -v "$dir:$dir" "$IMAGE" --chain dev dump-spec "$dir/dev.json"
+
+                    # Rewrite it in the harness's spec-m2.json shape: named parameters, 0x hex, no protocol_parameters.
+                    jq '{
+                        id: "m2-smoke",
+                        parameters: {validators: 6, cores: 2, epoch_length: 12, ticket_submission_end: 10, slot_period_sec: 6},
+                        genesis_header: ("0x" + (.genesis_header | ltrimstr("0x"))),
+                        genesis_state: (.genesis_state | with_entries(.key |= "0x" + ltrimstr("0x") | .value |= "0x" + ltrimstr("0x"))),
+                        bootnodes: []
+                    }' "$dir/dev.json" >"$dir/spec-m2.json"
+
+                    # Dev validator 5's secrets, as the harness hands them over: the Ed25519 secret derived from the
+                    # JIP-5 trivial seed, and the seed itself in place of the Bandersnatch secret.
+                    seed="$(printf '05000000%.0s' 1 2 3 4 5 6 7 8)"
+                    ed25519="$(python3 -I -c 'import hashlib, sys; print(hashlib.blake2b(b"jam_val_key_ed25519" + bytes.fromhex(sys.argv[1]), digest_size=32).hexdigest())' "$seed")"
+                    # The dev genesis puts validator i at ::ffff:127.0.0.1:4000i, as the harness does.
+                    port=40005
+
+                    mkfifo "$dir/stdin"
+                    docker run -i --rm --name m2-smoke --network host --user "$user" -v "$dir:$dir" \
+                        -e JAM_M2=1 \
+                        -e JAM_M2_SPEC="$dir/spec-m2.json" \
+                        -e JAM_M2_ED25519_SECRET="$ed25519" \
+                        -e JAM_M2_BANDERSNATCH_SECRET="$seed" \
+                        -e JAM_M2_LISTEN="[::]:$port" \
+                        -e JAM_M2_PUBLIC_ADDR="::ffff:127.0.0.1:$port" \
+                        -e JAM_M2_DATA_PATH="$dir/data" \
+                        -e JAM_M2_LOG_LEVEL=info \
+                        -e JAM_M2_WATCH_STDIN=1 \
+                        "$IMAGE" <"$dir/stdin" >"$dir/nut.log" 2>&1 &
+                    client=$!
+                    exec 5>"$dir/stdin"
+
+                    up=""
+                    for _ in $(seq 1 90); do
+                        if grep -q 'Validator keys: .*(as on chain)' "$dir/nut.log" && grep -q 'This node is ' "$dir/nut.log"; then
+                            up=1
+                            break
+                        fi
+                        if ! kill -0 "$client" 2>/dev/null; then
+                            break
+                        fi
+                        sleep 1
+                    done
+                    cat "$dir/nut.log"
+                    if [ -z "$up" ]; then
+                        echo "::error::the node did not start as validator 5 with its on-chain keys"
+                        exit 1
+                    fi
+
+                    # Closing stdin is what the harness's teardown amounts to: the container must go with it.
+                    exec 5>&-
+                    for _ in $(seq 1 30); do
+                        if ! docker container inspect m2-smoke >/dev/null 2>&1; then
+                            echo "container stopped after its stdin closed"
+                            exit 0
+                        fi
+                        sleep 1
+                    done
+                    echo "::error::the container kept running after its stdin closed"
+                    docker rm -f m2-smoke
+                    exit 1
+
+            -   name: Upload node log on failure
+                if: failure()
+                uses: actions/upload-artifact@v7
+                with:
+                    name: m2-smoke-log
+                    path: ${{ runner.temp }}/m2/nut.log
+                    if-no-files-found: ignore
+
+            -   name: Push to GHCR
+                if: inputs.push
+                run: |
+                    echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+                    docker push "$IMAGE"
+                    docker tag "$IMAGE" "$IMAGE_LATEST"
+                    docker push "$IMAGE_LATEST"
+                    if [ -n "$IMAGE_EXTRA" ]; then
+                        docker tag "$IMAGE" "$IMAGE_EXTRA"
+                        docker push "$IMAGE_EXTRA"
+                    fi
+                    {
+                        echo "### jam-forge M2 image"
+                        echo
+                        echo "- \`$IMAGE\`"
+                        echo "- \`$IMAGE_LATEST\`"
+                        [ -n "$IMAGE_EXTRA" ] && echo "- \`$IMAGE_EXTRA\`"
+                        echo
+                        echo "Grade it with the harness:"
+                        echo
+                        echo '```sh'
+                        echo "JAM_M2_IMAGE=\"--rm -i -e JAM_M2_WATCH_STDIN=1 --user \$(id -u):\$(id -g) -v \$PWD/sessions:\$PWD/sessions $IMAGE\" \\"
+                        echo "cargo run -p m2-runner -- --preset docker --session-dir \$PWD/sessions/jam-forge-01 --observe-secs 300"
+                        echo '```'
+                    } >>"$GITHUB_STEP_SUMMARY"
