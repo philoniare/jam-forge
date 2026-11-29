@@ -119,13 +119,13 @@ class IsAuthorizedExecutor(val config: ChainConfig):
         return IsAuthorizedResult(ExecutionResult.BadCode, 0L)
       case Some(bytes) => bytes
 
+    if preimage.length > constants.Cmaxauthcodesize then
+      return IsAuthorizedResult(ExecutionResult.CodeTooLarge, 0L)
+
     val code = ServiceCode.extractCodeBlob(preimage) match
       case Some(bytes) if bytes.nonEmpty => bytes
       case _ =>
-        return IsAuthorizedResult(ExecutionResult.BadCode, 0L)
-
-    if code.length > constants.Cmaxauthcodesize then
-      return IsAuthorizedResult(ExecutionResult.CodeTooLarge, 0L)
+        return IsAuthorizedResult(ExecutionResult.Panic, 0L)
 
     val module = getOrCompileModule(
       code,

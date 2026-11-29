@@ -42,12 +42,10 @@ object ServiceCode:
 
     val mask = (1 << (8 - byteLength)) - 1
     val topBits = firstByte & mask
-    val metaLength = (res + (topBits.toLong << (8 * byteLength))).toInt
+    val metaLength: Long = res + (topBits.toLong << (8 * byteLength))
     val metaLengthSize = 1 + byteLength
-    val codeStart = metaLengthSize + metaLength
-
-    if codeStart > preimage.length then return None
-    Some(preimage.drop(codeStart))
+    if metaLength < 0 || metaLength > preimage.length - metaLengthSize then return None
+    Some(preimage.drop(metaLengthSize + metaLength.toInt))
 
   /** Parse an extracted code blob into a ProgramBlob. */
   def parseBlob(code: Array[Byte]): Option[ProgramBlob] = parseJamFormat(code)

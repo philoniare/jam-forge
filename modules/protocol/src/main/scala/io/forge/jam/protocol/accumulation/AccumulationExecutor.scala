@@ -52,11 +52,13 @@ class AccumulationExecutor(
     if preimage.isEmpty then
       return createEmptyResult(partialState, Some(serviceId), operands)
 
+    if preimage.get.length > constants.Cmaxservicecodesize then
+      return createEmptyResult(partialState, Some(serviceId), operands)
+
     // The process-wide module cache only returns a module built from identical code bytes, so the blob is read
     // without an extra copy of the preimage.
     val code = extractCodeBlob(preimage.get.toArrayUnsafe)
-    if code.isEmpty || code.get.isEmpty || code.get.length > constants.Cmaxservicecodesize
-    then return createEmptyResult(partialState, Some(serviceId), operands)
+    if code.isEmpty || code.get.isEmpty then return createEmptyResult(partialState, Some(serviceId), operands)
     val module: Option[InterpretedModule] = getOrCompileModule(code.get, JamBytes(codeHash.bytes.toArray))
 
     // Apply incoming transfer balances before execution
