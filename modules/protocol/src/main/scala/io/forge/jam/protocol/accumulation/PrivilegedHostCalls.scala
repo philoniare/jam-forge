@@ -18,76 +18,84 @@ private[accumulation] trait PrivilegedHostCalls extends HostCallSupport:
     * always-acc pairs count
     */
   protected def handleBless(instance: PvmInstance): Unit =
-    val newManager = getReg(instance, 7).toLong
-    val assignersPtr = argAddr(instance, 8)
-    val newDelegator = getReg(instance, 9).toLong
-    val newRegistrar = getReg(instance, 10).toLong
-    val alwaysAccPtr = argAddr(instance, 11)
-    val alwaysAccCount: Long = argU32(instance, 12)
-      .getOrElse(
-        panic(
-          "Bless PANIC: always-acc count out of 32-bit range"
-        )
-      )
+    val keep = ULong.MaxValue
+    val keep32 = 0xffffffffL
+    val x = context.x
+    val caller = context.serviceIndex
 
-    // Read assigners array (4 bytes per core)
+    def orCurrent(reg: Int, current: Long): Long =
+      val v = getReg(instance, reg)
+      if v == keep then current else v.toLong
+
+    val newManager = orCurrent(7, x.manager)
+    val newDelegator = orCurrent(9, x.delegator)
+    val newRegistrar = orCurrent(10, x.registrar)
+
     val coresCount = config.coresCount
-    val assignersBytes = new Array[Byte](4 * coresCount)
-    if !readMemory(instance, assignersPtr, assignersBytes) then
-      panic(
-        "Bless PANIC: Failed to read assigners from memory"
-      )
+    def currentAssigner(c: Int): Long = x.assigners.lift(c).getOrElse(0L)
+    val newAssigners: Vector[Long] =
+      if getReg(instance, 8) == keep then Vector.tabulate(coresCount)(currentAssigner)
+      else
+        // Read assigners array (4 bytes per core)
+        val assignersBytes = new Array[Byte](4 * coresCount)
+        if !readMemory(instance, argAddr(instance, 8), assignersBytes) then
+          panic("Bless PANIC: Failed to read assigners from memory")
+        Vector.tabulate(coresCount) { c =>
+          val a = decodeLE(assignersBytes, c * 4, 4)
+          if a == keep32 then currentAssigner(c) else a
+        }
 
-    // Parse assigners
-    val newAssigners = mutable.ListBuffer.empty[Long]
-    var i = 0
-    while i < coresCount do
-      val assigner = decodeLE(assignersBytes, i * 4, 4)
-      newAssigners += assigner
-      i += 1
+    val alwaysAccKept = getReg(instance, 11) == keep
+    var alwaysAccDuplicate = false
+    val newAlwaysAcc: Map[Long, Long] =
+      if alwaysAccKept then x.alwaysAccers.toMap
+      else
+        val alwaysAccPtr = argAddr(instance, 11)
+        val alwaysAccCount: Long = argU32(instance, 12)
+          .getOrElse(panic("Bless PANIC: always-acc count out of 32-bit range"))
+        // Read always-acc pairs (12 bytes each: 4 service + 8 gas)
+        val pairs = mutable.Map.empty[Long, Long]
+        if alwaysAccCount > 0L then
+          val alwaysAccTotal = 12L * alwaysAccCount
+          if alwaysAccTotal > Int.MaxValue.toLong ||
+            !isRangeReadable(instance, alwaysAccPtr, alwaysAccTotal)
+          then panic("Bless PANIC: Failed to read always-acc from memory")
+          val alwaysAccBytes = new Array[Byte](alwaysAccTotal.toInt)
+          if !readMemory(instance, alwaysAccPtr, alwaysAccBytes) then
+            panic("Bless PANIC: Failed to read always-acc from memory")
+          var j = 0L
+          while j < alwaysAccCount do
+            val off = (j * 12L).toInt
+            pairs(decodeLE(alwaysAccBytes, off, 4)) = decodeLE(alwaysAccBytes, off + 4, 8)
+            j += 1
+        alwaysAccDuplicate = pairs.size.toLong != alwaysAccCount
+        pairs.toMap
 
-    // Read always-acc pairs (12 bytes each: 4 service + 8 gas)
-    val alwaysAccMap = mutable.Map.empty[Long, Long]
-    if alwaysAccCount > 0L then
-      val alwaysAccTotal = 12L * alwaysAccCount
-      if alwaysAccTotal > Int.MaxValue.toLong ||
-        !isRangeReadable(instance, alwaysAccPtr, alwaysAccTotal)
-      then
-        panic(
-          "Bless PANIC: Failed to read always-acc from memory"
-        )
-
-      val alwaysAccBytes = new Array[Byte](alwaysAccTotal.toInt)
-      if !readMemory(instance, alwaysAccPtr, alwaysAccBytes) then
-        panic(
-          "Bless PANIC: Failed to read always-acc from memory"
-        )
-
-      var j = 0L
-      while j < alwaysAccCount do
-        val off = (j * 12L).toInt
-        val serviceId = decodeLE(alwaysAccBytes, off, 4)
-        val gas = decodeLE(alwaysAccBytes, off + 4, 8)
-        alwaysAccMap(serviceId) = gas
-        j += 1
+    val permitted = caller == x.manager || (
+      newManager == x.manager &&
+        (0 until coresCount).forall(c => newAssigners(c) == currentAssigner(c) || caller == currentAssigner(c)) &&
+        (newDelegator == x.delegator || caller == x.delegator) &&
+        (newRegistrar == x.registrar || caller == x.registrar) &&
+        newAlwaysAcc == x.alwaysAccers.toMap
+    )
+    if !permitted || alwaysAccDuplicate then
+      setReg(instance, 7, HostCallResult.HUH)
+      return
 
     // Validate service indices
-    val maxUInt = 0xffffffffL
-    if newManager < 0 || newManager > maxUInt ||
-      newDelegator < 0 || newDelegator > maxUInt ||
-      newRegistrar < 0 || newRegistrar > maxUInt
-    then
+    def isServiceId(v: Long): Boolean = v >= 0 && v <= keep32
+    if !isServiceId(newManager) || !isServiceId(newDelegator) || !isServiceId(newRegistrar) then
       setReg(instance, 7, HostCallResult.WHO)
       return
 
     // Apply all changes
-    context.x.manager = newManager
-    context.x.delegator = newDelegator
-    context.x.registrar = newRegistrar
-    context.x.assigners.clear()
-    context.x.assigners ++= newAssigners
-    context.x.alwaysAccers.clear()
-    context.x.alwaysAccers ++= alwaysAccMap
+    x.manager = newManager
+    x.delegator = newDelegator
+    x.registrar = newRegistrar
+    x.assigners.clear()
+    x.assigners ++= newAssigners
+    x.alwaysAccers.clear()
+    x.alwaysAccers ++= newAlwaysAcc
 
     setReg(instance, 7, HostCallResult.OK)
 
