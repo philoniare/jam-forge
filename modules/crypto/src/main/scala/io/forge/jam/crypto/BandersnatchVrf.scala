@@ -310,8 +310,8 @@ object BandersnatchVrf:
    * @param vrfInput The VRF input data (signing context + entropy + optional attempt)
    * @param auxData Auxiliary data bound to the signature (e.g., encoded header)
    * @param signature The 96-byte Thin VRF signature (seal)
-   * @param onCaller Kept for block import, which verifies the seal and the entropy source at once beside the state
-   *                 transition. ark-vrf's Thin VRF verification runs wholly on the calling thread either way.
+   * @param onCaller Decode and hash to the curve on the calling thread, as block import does; by default a second
+   *                 thread decodes meanwhile.
    * @return Some(vrfOutput) if verification succeeds, None otherwise
    */
   def thinVrfVerify(

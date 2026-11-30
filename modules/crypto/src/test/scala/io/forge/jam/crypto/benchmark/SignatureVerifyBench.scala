@@ -93,6 +93,7 @@ object SignatureVerifyBench:
 
   /** `tickets` proofs from distinct ring members, as a block's ticket extrinsic carries (K = 3 tiny, 16 full). */
   private def ring(rng: Random, ringSize: Int, tickets: Int, label: String): Unit =
+    BandersnatchWrapper.ensureLibraryLoaded()
     val secrets = Vector.fill(ringSize)(BandersnatchWrapper.secretFromSeed(rng.nextBytes(32)))
     val keys = secrets.map(s => BandersnatchPublicKey(BandersnatchWrapper.publicFromSecret(s))).toList
     val entropy = Hash(rng.nextBytes(32))
@@ -111,13 +112,21 @@ object SignatureVerifyBench:
     def serial(): Unit = if !proofs.forall(verifyOne) then throw new IllegalStateException("bad ticket")
     def parallel(): Unit = if !parallelAll(proofs.size)(i => verifyOne(proofs(i))) then
       throw new IllegalStateException("bad ticket")
-    for _ <- 1 to 2 do { serial(); parallel() }
-    result(s"bandersnatch_ring_verify_$label", median(Seq.fill(Runs)(timeMs(serial())._2)) / tickets, "ms/proof")
-    result(
-      s"bandersnatch_ring_verify_${tickets}_parallel_$label",
-      median(Seq.fill(Runs)(timeMs(parallel())._2)),
-      "ms"
-    )
+    // One native batch, as block import verifies a block's tickets.
+    def batch(): Unit =
+      if BandersnatchVrf.verifyRingProofs(proofs.map(_ -> UByte(0)), root, entropy, ringSize).isEmpty then
+        throw new IllegalStateException("bad batch")
+    // A verified proof is answered from memory the next time, so the memory is emptied before each timed run.
+    def fresh(run: => Unit): Double =
+      BandersnatchVrf.VerifiedRingProofs.clear()
+      timeMs(run)._2
+    for _ <- 1 to 2 do { fresh(serial()); fresh(parallel()); fresh(batch()) }
+    result(s"bandersnatch_ring_verify_$label", median(Seq.fill(Runs)(fresh(serial()))) / tickets, "ms/proof")
+    result(s"bandersnatch_ring_verify_${tickets}_parallel_$label", median(Seq.fill(Runs)(fresh(parallel()))), "ms")
+    result(s"bandersnatch_ring_verify_${tickets}_batch_$label", median(Seq.fill(Runs)(fresh(batch()))), "ms")
+    // The same tickets again, answered from memory.
+    serial()
+    result(s"bandersnatch_ring_verify_remembered_$label", median(Seq.fill(Runs)(timeMs(serial())._2)) / tickets, "ms/proof")
 
   def main(args: Array[String]): Unit =
     Locale.setDefault(Locale.US)

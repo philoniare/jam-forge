@@ -215,6 +215,7 @@ dependencies = [
  "libc",
  "rand_chacha",
  "rayon",
+ "w3f-ring-proof",
 ]
 
 [[package]]

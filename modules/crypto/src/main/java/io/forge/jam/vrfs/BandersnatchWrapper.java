@@ -191,8 +191,7 @@ public class BandersnatchWrapper {
     );
 
     /**
-     * The same verification as {@link #thinVrfVerify}, under the name block import calls. Thin VRF verification runs
-     * wholly on the calling thread in both.
+     * As {@link #thinVrfVerify}, decoding and hashing on the calling thread. Used by block import.
      */
     public static native byte[] thinVrfVerifyOnCaller(
         byte[] publicBytes,
