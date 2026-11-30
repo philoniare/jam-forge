@@ -2,7 +2,7 @@ package io.forge.jam.protocol.refine
 
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
-import io.forge.jam.core.{ChainConfig, JamBytes, Hashing}
+import io.forge.jam.core.{ChainConfig, JamBytes, Hashing, constants}
 import io.forge.jam.core.primitives.{Gas, Hash, ServiceId, Timeslot}
 import io.forge.jam.core.types.context.Context
 import io.forge.jam.core.types.work.ExecutionResult
@@ -112,8 +112,8 @@ class IsAuthorizedExecutorSpec extends AnyFunSuite with Matchers:
 
   test("BIG when the authorization code exceeds Cmaxauthcodesize") {
     val wp = workPackage(5L)
-    // metadata prefix 0x00 + 64001-byte "code"
-    val oversized = Array[Byte](0) ++ new Array[Byte](64_001)
+    // metadata prefix 0x00 + a "code" one byte over the limit
+    val oversized = Array[Byte](0) ++ new Array[Byte](constants.Cmaxauthcodesize + 1)
     val result =
       new IsAuthorizedExecutor(config).execute(wp, 0, new HostLookup(5L, Some(oversized)))
     result.result shouldBe ExecutionResult.CodeTooLarge

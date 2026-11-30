@@ -141,7 +141,7 @@ final class EquivocationGuard(
       else logger.error(s"$why. Authoring stops; restart the node once the disk is writable")
 
   private def sealOutput(block: Block): JamBytes =
-    try JamBytes(BandersnatchWrapper.getIetfVrfOutput(block.header.seal.toArray))
+    try JamBytes(BandersnatchWrapper.getThinVrfOutput(block.header.seal.toArray))
     catch case NonFatal(_) => JamBytes.empty
 
 object EquivocationGuard:

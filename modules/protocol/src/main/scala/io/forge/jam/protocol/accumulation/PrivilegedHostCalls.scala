@@ -11,7 +11,6 @@ import spire.math.ULong
 import scala.collection.mutable
 
 /** Privileged / service-lifecycle host calls:
-  * BLESS, ASSIGN, DESIGNATE, CHECKPOINT, NEW, UPGRADE, TRANSFER and EJECT,
   * plus their service-index helpers. Dispatch lives in
   * [[AccumulationHostCalls]].
   */
@@ -22,76 +21,84 @@ private[accumulation] trait PrivilegedHostCalls extends HostCallSupport:
     * always-acc pairs count
     */
   protected def handleBless(instance: PvmInstance): Unit =
-    val newManager = getReg(instance, 7).toLong
-    val assignersPtr = argAddr(instance, 8)
-    val newDelegator = getReg(instance, 9).toLong
-    val newRegistrar = getReg(instance, 10).toLong
-    val alwaysAccPtr = argAddr(instance, 11)
-    val alwaysAccCount: Long = argU32(instance, 12)
-      .getOrElse(
-        panic(
-          "Bless PANIC: always-acc count out of 32-bit range"
-        )
-      )
+    val keep = ULong.MaxValue
+    val keep32 = 0xffffffffL
+    val x = context.x
+    val caller = context.serviceIndex
 
-    // Read assigners array (4 bytes per core)
+    def orCurrent(reg: Int, current: Long): Long =
+      val v = getReg(instance, reg)
+      if v == keep then current else v.toLong
+
+    val newManager = orCurrent(7, x.manager)
+    val newDelegator = orCurrent(9, x.delegator)
+    val newRegistrar = orCurrent(10, x.registrar)
+
     val coresCount = config.coresCount
-    val assignersBytes = new Array[Byte](4 * coresCount)
-    if !readMemory(instance, assignersPtr, assignersBytes) then
-      panic(
-        "Bless PANIC: Failed to read assigners from memory"
-      )
+    def currentAssigner(c: Int): Long = x.assigners.lift(c).getOrElse(0L)
+    val newAssigners: Vector[Long] =
+      if getReg(instance, 8) == keep then Vector.tabulate(coresCount)(currentAssigner)
+      else
+        // Read assigners array (4 bytes per core)
+        val assignersBytes = new Array[Byte](4 * coresCount)
+        if !readMemory(instance, argAddr(instance, 8), assignersBytes) then
+          panic("Bless PANIC: Failed to read assigners from memory")
+        Vector.tabulate(coresCount) { c =>
+          val a = decodeLE(assignersBytes, c * 4, 4)
+          if a == keep32 then currentAssigner(c) else a
+        }
 
-    // Parse assigners
-    val newAssigners = mutable.ListBuffer.empty[Long]
-    var i = 0
-    while i < coresCount do
-      val assigner = decodeLE(assignersBytes, i * 4, 4)
-      newAssigners += assigner
-      i += 1
+    val alwaysAccKept = getReg(instance, 11) == keep
+    var alwaysAccDuplicate = false
+    val newAlwaysAcc: Map[Long, Long] =
+      if alwaysAccKept then x.alwaysAccers.toMap
+      else
+        val alwaysAccPtr = argAddr(instance, 11)
+        val alwaysAccCount: Long = argU32(instance, 12)
+          .getOrElse(panic("Bless PANIC: always-acc count out of 32-bit range"))
+        // Read always-acc pairs (12 bytes each: 4 service + 8 gas)
+        val pairs = mutable.Map.empty[Long, Long]
+        if alwaysAccCount > 0L then
+          val alwaysAccTotal = 12L * alwaysAccCount
+          if alwaysAccTotal > Int.MaxValue.toLong ||
+            !isRangeReadable(instance, alwaysAccPtr, alwaysAccTotal)
+          then panic("Bless PANIC: Failed to read always-acc from memory")
+          val alwaysAccBytes = new Array[Byte](alwaysAccTotal.toInt)
+          if !readMemory(instance, alwaysAccPtr, alwaysAccBytes) then
+            panic("Bless PANIC: Failed to read always-acc from memory")
+          var j = 0L
+          while j < alwaysAccCount do
+            val off = (j * 12L).toInt
+            pairs(decodeLE(alwaysAccBytes, off, 4)) = decodeLE(alwaysAccBytes, off + 4, 8)
+            j += 1
+        alwaysAccDuplicate = pairs.size.toLong != alwaysAccCount
+        pairs.toMap
 
-    // Read always-acc pairs (12 bytes each: 4 service + 8 gas)
-    val alwaysAccMap = mutable.Map.empty[Long, Long]
-    if alwaysAccCount > 0L then
-      val alwaysAccTotal = 12L * alwaysAccCount
-      if alwaysAccTotal > Int.MaxValue.toLong ||
-        !isRangeReadable(instance, alwaysAccPtr, alwaysAccTotal)
-      then
-        panic(
-          "Bless PANIC: Failed to read always-acc from memory"
-        )
-
-      val alwaysAccBytes = new Array[Byte](alwaysAccTotal.toInt)
-      if !readMemory(instance, alwaysAccPtr, alwaysAccBytes) then
-        panic(
-          "Bless PANIC: Failed to read always-acc from memory"
-        )
-
-      var j = 0L
-      while j < alwaysAccCount do
-        val off = (j * 12L).toInt
-        val serviceId = decodeLE(alwaysAccBytes, off, 4)
-        val gas = decodeLE(alwaysAccBytes, off + 4, 8)
-        alwaysAccMap(serviceId) = gas
-        j += 1
+    val permitted = caller == x.manager || (
+      newManager == x.manager &&
+        (0 until coresCount).forall(c => newAssigners(c) == currentAssigner(c) || caller == currentAssigner(c)) &&
+        (newDelegator == x.delegator || caller == x.delegator) &&
+        (newRegistrar == x.registrar || caller == x.registrar) &&
+        newAlwaysAcc == x.alwaysAccers.toMap
+    )
+    if !permitted || alwaysAccDuplicate then
+      setReg(instance, 7, HostCallResult.HUH)
+      return
 
     // Validate service indices
-    val maxUInt = 0xffffffffL
-    if newManager < 0 || newManager > maxUInt ||
-      newDelegator < 0 || newDelegator > maxUInt ||
-      newRegistrar < 0 || newRegistrar > maxUInt
-    then
+    def isServiceId(v: Long): Boolean = v >= 0 && v <= keep32
+    if !isServiceId(newManager) || !isServiceId(newDelegator) || !isServiceId(newRegistrar) then
       setReg(instance, 7, HostCallResult.WHO)
       return
 
     // Apply all changes
-    context.x.manager = newManager
-    context.x.delegator = newDelegator
-    context.x.registrar = newRegistrar
-    context.x.assigners.clear()
-    context.x.assigners ++= newAssigners
-    context.x.alwaysAccers.clear()
-    context.x.alwaysAccers ++= alwaysAccMap
+    x.manager = newManager
+    x.delegator = newDelegator
+    x.registrar = newRegistrar
+    x.assigners.clear()
+    x.assigners ++= newAssigners
+    x.alwaysAccers.clear()
+    x.alwaysAccers ++= newAlwaysAcc
 
     setReg(instance, 7, HostCallResult.OK)
 
@@ -201,17 +208,13 @@ private[accumulation] trait PrivilegedHostCalls extends HostCallSupport:
     context.checkpoint()
     setReg(instance, 7, ULong(instance.gas))
 
-  /** upgrade (19): Upgrade service code hash.
+  /** upgrade (21): Upgrade service code hash.
     */
   protected def handleUpgrade(instance: PvmInstance): Unit =
-    val codeHashAddr = argAddr(instance, 7)
-    val newMinAccumulateGas = getReg(instance, 8).toLong
-    val newMinMemoGas = getReg(instance, 9).toLong
-
-    val account = context.x.accounts.get(context.serviceIndex)
-    if account.isEmpty then
-      setReg(instance, 7, HostCallResult.WHO)
-      return
+    val target = argServiceOrSelf(instance, 7)
+    val codeHashAddr = argAddr(instance, 8)
+    val newMinAccumulateGas = getReg(instance, 9).toLong
+    val newMinMemoGas = getReg(instance, 10).toLong
 
     // Read new code hash from memory
     val codeHashBuffer = new Array[Byte](Hash.Size)
@@ -220,55 +223,97 @@ private[accumulation] trait PrivilegedHostCalls extends HostCallSupport:
         s"Upgrade PANIC: Failed to read code hash from memory at address $codeHashAddr (0x${codeHashAddr.toHexString})"
       )
 
-    val updatedInfo = account.get.info.copy(
+    val account = context.x.accounts.get(target) match
+      case Some(a) => a
+      case None    =>
+        setReg(instance, 7, HostCallResult.WHO)
+        return
+
+    if !mayModify(target) then
+      setReg(instance, 7, HostCallResult.HUH)
+      return
+
+    val updatedInfo = account.info.copy(
       codeHash = Hash(codeHashBuffer),
       minItemGas = newMinAccumulateGas,
       minMemoGas = newMinMemoGas
     )
     context.x.accounts = context.x.accounts.updated(
-      context.serviceIndex,
-      account.get.copy(info = updatedInfo)
+      target,
+      account.copy(info = updatedInfo)
     )
+    context.markModified(target)
 
     setReg(instance, 7, HostCallResult.OK)
 
-  /** new (18): Create new service account. reg7 = codeHashAddr, reg8 =
-    * codeHashLength (for preimage info), reg9 = minAccumulateGas, reg10 =
-    * minMemoGas, reg11 = gratisStorage, reg12 = requested service index (if
-    * caller is registrar)
-    */
-  protected def handleNew(instance: PvmInstance): Unit =
-    val codeHashAddr = argAddr(instance, 7)
-    val codeHashLength: Long = argU32(instance, 8)
-      .getOrElse(
-        panic(
-          "New PANIC: preimage length out of 32-bit range"
-        )
-      )
-    val minAccumulateGas = getReg(instance, 9).toLong
-    val minMemoGas = getReg(instance, 10).toLong
-    val gratisStorage = getReg(instance, 11).toLong
-    val requestedServiceId = getReg(instance, 12).toLong
+  protected def handleSupervisor(instance: PvmInstance): Unit =
+    val target = argServiceOrSelf(instance, 7)
+    val newSupervisor = argServiceOrSelf(instance, 8)
 
-    // Read code hash from memory - PANIC if not readable
-    val codeHashBuffer = new Array[Byte](Hash.Size)
-    if !readMemory(instance, codeHashAddr, codeHashBuffer) then
-      panic(
-        s"New PANIC: Failed to read code hash from memory at $codeHashAddr"
-      )
+    val accounts = context.x.accounts
+    val (targetAccount, supervisorAccount) = (accounts.get(target), accounts.get(newSupervisor)) match
+      case (Some(d), Some(u)) => (d, u)
+      case _                  =>
+        setReg(instance, 7, HostCallResult.WHO)
+        return
 
-    val codeHash = Hash(codeHashBuffer)
-
-    // Check gratisStorage permission
-    if gratisStorage != 0L && context.serviceIndex != context.x.manager then
+    if !supervises(target) then
       setReg(instance, 7, HostCallResult.HUH)
       return
 
-    val currentAccount = context.x.accounts.get(context.serviceIndex)
-    if currentAccount.isEmpty then
-      panic("New PANIC: Current service account not found")
+    context.x.accounts = accounts.updated(
+      target,
+      targetAccount.copy(info =
+        targetAccount.info.copy(
+          supervisor = newSupervisor,
+          supervisorCreationSlot = supervisorAccount.info.creationSlot
+        )
+      )
+    )
+    context.markModified(target)
 
-    val acc = currentAccount.get
+    setReg(instance, 7, HostCallResult.OK)
+
+  /** new (20): Create new service account.
+    */
+  protected def handleNew(instance: PvmInstance): Unit =
+    val source = argServiceOrSelf(instance, 7)
+    val requestedServiceId = getReg(instance, 8).toLong
+    val mode = getReg(instance, 9)
+    val specAddr = argAddr(instance, 10)
+
+    val spec = new Array[Byte](NewSpecSize)
+    if !readMemory(instance, specAddr, spec) then
+      panic(
+        s"New PANIC: Failed to read the service description from memory at $specAddr"
+      )
+
+    val codeHashBuffer = java.util.Arrays.copyOfRange(spec, 0, Hash.Size)
+    val codeHash = Hash(codeHashBuffer)
+    val codeHashLength = decodeLE(spec, 32, 4) & 0xffffffffL
+    val minAccumulateGas = decodeLE(spec, 36, 8)
+    val minMemoGas = decodeLE(spec, 44, 8)
+    val gratisStorage = decodeLE(spec, 52, 8)
+
+    // l ∉ N_P: HUH after the memory check
+    if !inPreimageLen(ULong(codeHashLength)) then
+      setReg(instance, 7, HostCallResult.HUH)
+      return
+
+    val accounts = context.x.accounts
+    val sourceAccount = accounts.get(source) match
+      case Some(a) => a
+      case None    =>
+        setReg(instance, 7, HostCallResult.WHO)
+        return
+
+    val fromRegular = mode == ULong(0L) || mode == ULong(2L)
+    val toRegular = mode == ULong(0L) || mode == ULong(1L)
+    val permitted =
+      mode <= ULong(3L) && (if fromRegular then mayModify(source) else supervises(source))
+    if !permitted || (gratisStorage != 0L && context.serviceIndex != context.x.manager) then
+      setReg(instance, 7, HostCallResult.HUH)
+      return
 
     // Calculate threshold balance for new account
     // New account starts with: items = 2, bytes = 81 + codeHashLength
@@ -277,37 +322,21 @@ private[accumulation] trait PrivilegedHostCalls extends HostCallSupport:
     val thresholdBalance =
       calculateThreshold(newAccountItems, newAccountBytes, gratisStorage)
 
-    // Check if caller can afford: balance >= newThreshold + callerThreshold
-    val callerThreshold = calculateThreshold(acc.info)
-    val requiredBalance = ULong(thresholdBalance).toBigInt + ULong(callerThreshold).toBigInt
-    if ULong(acc.info.balance).toBigInt < requiredBalance then
-      setReg(instance, 7, HostCallResult.CASH)
-      return
-
     // Determine new service ID
     val minPublicServiceIndex = context.minPublicServiceIndex
-    // GP 0.8.0 §accumulatefunctions `new`: the desired id is the whole 64-bit register 12, so high bits put it
     // outside the protected range S_S.
     val usedRegistrarPrivilege =
       context.serviceIndex == context.x.registrar &&
         java.lang.Long.compareUnsigned(requestedServiceId, minPublicServiceIndex) < 0
     val newServiceId: Long =
-      if usedRegistrarPrivilege then
-        // Registrar can request specific service ID below minPublicServiceIndex
-        if context.x.accounts.contains(requestedServiceId) then
-          setReg(instance, 7, HostCallResult.FULL)
-          return
-        requestedServiceId
-      else
-        // Use pre-calculated nextAccountIndex
-        context.nextAccountIndex
+      if usedRegistrarPrivilege then requestedServiceId else context.nextAccountIndex
 
     // Create new account with calculated threshold balance
     val newAccount = ServiceAccount(
       info = ServiceInfo(
         version = 0,
         codeHash = codeHash,
-        balance = thresholdBalance,
+        balance = if toRegular then thresholdBalance else 0L,
         minItemGas = minAccumulateGas,
         minMemoGas = minMemoGas,
         bytesUsed = newAccountBytes,
@@ -315,7 +344,10 @@ private[accumulation] trait PrivilegedHostCalls extends HostCallSupport:
         depositOffset = gratisStorage,
         creationSlot = context.timeslot,
         lastAccumulationSlot = 0L,
-        parentService = context.serviceIndex
+        parentService = context.serviceIndex,
+        supervisor = context.serviceIndex,
+        supervisorCreationSlot = accounts(context.serviceIndex).info.creationSlot,
+        supervisorBalance = if toRegular then 0L else thresholdBalance
       ),
       storage = Map.empty,
       preimages = Map.empty,
@@ -327,7 +359,26 @@ private[accumulation] trait PrivilegedHostCalls extends HostCallSupport:
       )
     )
 
-    context.x.accounts = context.x.accounts.updated(newServiceId, newAccount)
+    val staged = accounts.updated(newServiceId, newAccount)
+    val stagedSourceInfo = staged(source).info
+    val debitable =
+      if fromRegular then sourceAccount.info.balance else sourceAccount.info.supervisorBalance
+    val debitedInfo =
+      if fromRegular then stagedSourceInfo.copy(balance = debitable - thresholdBalance)
+      else stagedSourceInfo.copy(supervisorBalance = debitable - thresholdBalance)
+
+    if ULong(thresholdBalance) > ULong(debitable) ||
+      !meetsThreshold(debitedInfo, calculateThreshold(debitedInfo))
+    then
+      setReg(instance, 7, HostCallResult.CASH)
+      return
+
+    if usedRegistrarPrivilege && accounts.contains(requestedServiceId) then
+      setReg(instance, 7, HostCallResult.FULL)
+      return
+
+    context.x.accounts = staged.updated(source, staged(source).copy(info = debitedInfo))
+    context.markModified(source)
 
     val preimageInfoStateKey =
       StateKey.computePreimageInfoStateKey(
@@ -337,15 +388,6 @@ private[accumulation] trait PrivilegedHostCalls extends HostCallSupport:
       )
     val newEncoded = StateKey.encodePreimageInfoValue(List.empty)
     context.writeRawData(preimageInfoStateKey, newEncoded)
-
-    // Deduct balance from creator
-    val updatedCreatorInfo = acc.info.copy(
-      balance = acc.info.balance - thresholdBalance
-    )
-    context.x.accounts = context.x.accounts.updated(
-      context.serviceIndex,
-      acc.copy(info = updatedCreatorInfo)
-    )
 
     // Update nextAccountIndex for next NEW call (ONLY if not using registrar privilege)
     if !usedRegistrarPrivilege then
@@ -358,82 +400,32 @@ private[accumulation] trait PrivilegedHostCalls extends HostCallSupport:
 
     setReg(instance, 7, ULong(newServiceId))
 
-  /** eject (21): Remove another service account.
+  /** eject (23): Remove another service account.
     */
   protected def handleEject(instance: PvmInstance): Unit =
     val ejectServiceId = getReg(instance, 7).toLong
-    val preimageHashAddr = argAddr(instance, 8)
 
-    val hashBuffer = new Array[Byte](Hash.Size)
-    if !readMemory(instance, preimageHashAddr, hashBuffer) then
-      panic(
-        "Eject PANIC: Failed to read preimage hash from memory"
-      )
-
-    val preimageHash = JamBytes(hashBuffer)
-
-    // 2. Get target service account
-    val ejectAccount = context.x.accounts.get(ejectServiceId)
-
-    val expectedCodeHash = encodeServiceIdAsCodeHash(context.serviceIndex)
-    if ejectServiceId == context.serviceIndex then
-      setReg(instance, 7, HostCallResult.WHO)
-      return
-
-    if ejectAccount.isEmpty then
-      setReg(instance, 7, HostCallResult.WHO)
-      return
-
-    val acc = ejectAccount.get
-    if !acc.info.codeHash.bytes.toArray.sameElements(expectedCodeHash.toArray)
-    then
-      setReg(instance, 7, HostCallResult.WHO)
-      return
-
-    if acc.info.items != 2 then
-      setReg(instance, 7, HostCallResult.HUH)
-      return
-
-    // 5. Find preimage request by hash AND derived length
-    val octets = acc.info.bytesUsed
-    val derivedLength = if java.lang.Long.compareUnsigned(octets, 81L) > 0 then octets - 81L else 0L
-    val preimageKey =
-      PreimageKey(Hash(preimageHash.toArray), derivedLength)
-    val timeslots: List[Long] = loadPreimageTimeslots(
-      existing = acc.preimageRequests.get(preimageKey),
-      readRaw = context.readRawDataFor(
-        ejectServiceId,
-        StateKey.computePreimageInfoStateKey(
-          ejectServiceId,
-          derivedLength,
-          preimageHash
-        )
-      ),
-      label = "Eject"
-    ) match
-      case Some(ts) => ts
-      case None =>
-        setReg(instance, 7, HostCallResult.HUH)
+    val acc = context.x.accounts.get(ejectServiceId) match
+      case Some(a) => a
+      case None    =>
+        setReg(instance, 7, HostCallResult.WHO)
         return
 
-    if timeslots.size != 2 then
-      setReg(instance, 7, HostCallResult.HUH)
-      return
-
-    val expungePeriod = config.preimageExpungePeriod
-    val minHoldSlot = math.max(0L, context.timeslot - expungePeriod)
-    if timeslots(1) >= minHoldSlot then
+    if ejectServiceId == context.serviceIndex || !supervises(ejectServiceId) ||
+      acc.info.creationSlot == context.timeslot || acc.info.items != 0
+    then
       setReg(instance, 7, HostCallResult.HUH)
       return
 
     // 7. SUCCESS: Transfer balance to caller and remove ejected service
     val callerAccount = context.x.accounts(context.serviceIndex)
     val updatedCallerInfo = callerAccount.info.copy(
-      balance = callerAccount.info.balance + acc.info.balance
+      balance = callerAccount.info.balance + acc.info.balance + acc.info.supervisorBalance
     )
     context.x.accounts = context.x.accounts
       .updated(context.serviceIndex, callerAccount.copy(info = updatedCallerInfo))
       .removed(ejectServiceId)
+    context.markModified(ejectServiceId, context.serviceIndex)
 
     val serviceIdBytes =
       java.nio.ByteBuffer
@@ -470,55 +462,73 @@ private[accumulation] trait PrivilegedHostCalls extends HostCallSupport:
 
     setReg(instance, 7, HostCallResult.OK)
 
-  /** transfer (20): Queue a deferred transfer.
+  /** transfer (22): Queue a deferred transfer.
     */
   protected def handleTransfer(instance: PvmInstance): Unit =
-    val destination = argServiceId(instance, 7).toLong
-    val amount = getReg(instance, 8).toLong
-    val gasLimitU = getReg(instance, 9)
-    val memoAddr = argAddr(instance, 10)
-
-    val account = context.x.accounts.get(context.serviceIndex)
-    val accounts = context.x.accounts
+    val source = argServiceOrSelf(instance, 7)
+    val destination = argServiceOrSelf(instance, 8)
+    val mode = getReg(instance, 9)
+    val amount = getReg(instance, 10).toLong
+    val gasLimitU = getReg(instance, 11)
+    val immediate = instance.reg(12) == 0L
+    val memoAddr = argAddr(instance, 12)
 
     // 1. Read memo from memory (128 bytes) - PANIC if fails
     val memoBuffer = new Array[Byte](constants.Cmemosize)
-    if !readMemory(instance, memoAddr, memoBuffer) then
+    if !immediate && !readMemory(instance, memoAddr, memoBuffer) then
       panic(
         s"Transfer PANIC: Failed to read memo from memory at $memoAddr"
       )
 
-    // 2. Check if destination exists (WHO). All service accounts are fully
     // materialized in the in-memory accounts map on the live path
-    if !accounts.contains(destination) then
-      setReg(instance, 7, HostCallResult.WHO)
+    val accounts = context.x.accounts
+    val (sourceAccount, destAccount) = (accounts.get(source), accounts.get(destination)) match
+      case (Some(s), Some(d)) => (s, d)
+      case _                  =>
+        setReg(instance, 7, HostCallResult.WHO)
+        return
+
+    val debitRegular = mode == ULong(0L) || mode == ULong(2L)
+    val creditSupervisor = mode == ULong(2L) || mode == ULong(3L)
+    val sourcePermitted =
+      if debitRegular then mayModify(source) else supervises(source)
+    val destPermitted =
+      !immediate ||
+        (mayModify(destination) && (mode == ULong(1L) || mode == ULong(2L) || source != destination))
+    if mode > ULong(3L) || !sourcePermitted || !destPermitted then
+      setReg(instance, 7, HostCallResult.HUH)
       return
 
-    // 3. Check if gasLimit >= destination.minMemoGas (LOW)
-    val destAccount = accounts(destination)
-    if gasLimitU < ULong(destAccount.info.minMemoGas) then
+    if !immediate && gasLimitU < ULong(destAccount.info.minMemoGas) then
       setReg(instance, 7, HostCallResult.LOW)
       return
 
-    // 4. Check if caller can afford it - balance after deduction >= caller.minBalance (CASH)
-    // b = caller.balance - amount
-    // Check: b < caller.minBalance
-    if account.isEmpty then
+    val debitable =
+      if debitRegular then sourceAccount.info.balance else sourceAccount.info.supervisorBalance
+    if ULong(amount) > ULong(debitable) then
       setReg(instance, 7, HostCallResult.CASH)
       return
 
-    val acc = account.get
+    val debitedInfo =
+      if debitRegular then sourceAccount.info.copy(balance = debitable - amount)
+      else sourceAccount.info.copy(supervisorBalance = debitable - amount)
+    var staged = accounts.updated(source, sourceAccount.copy(info = debitedInfo))
+    if immediate then
+      val dest = staged(destination)
+      val creditedInfo =
+        if creditSupervisor then dest.info.copy(supervisorBalance = dest.info.supervisorBalance + amount)
+        else dest.info.copy(balance = dest.info.balance + amount)
+      staged = staged.updated(destination, dest.copy(info = creditedInfo))
 
-    // Check for underflow before subtraction - if amount > balance, insufficient funds
-    if ULong(amount) > ULong(acc.info.balance) then
+    val sourceAfter = staged(source).info
+    if !meetsThreshold(sourceAfter, calculateThreshold(sourceAfter)) then
       setReg(instance, 7, HostCallResult.CASH)
       return
 
-    val balanceAfterTransfer = acc.info.balance - amount
-    val callerMinBalance = calculateThreshold(acc.info)
-
-    if !meetsThreshold(balanceAfterTransfer, callerMinBalance) then
-      setReg(instance, 7, HostCallResult.CASH)
+    if immediate then
+      context.x.accounts = staged
+      context.markModified(source, destination)
+      setReg(instance, 7, HostCallResult.OK)
       return
 
     if ULong(instance.gas) < gasLimitU then
@@ -532,35 +542,21 @@ private[accumulation] trait PrivilegedHostCalls extends HostCallSupport:
     val gasLimit = gasLimitU.toLong
     instance.setGas(instance.gas - gasLimit)
 
-    // 6. Deduct balance and queue transfer
-    val updatedInfo = acc.info.copy(balance = balanceAfterTransfer)
-    context.x.accounts = context.x.accounts.updated(
-      context.serviceIndex,
-      acc.copy(info = updatedInfo)
-    )
+    context.x.accounts = staged
+    context.markModified(source)
 
     context.deferredTransfers += DeferredTransfer(
-      source = context.serviceIndex,
+      source = source,
       destination = destination,
       amount = amount,
       memo = JamBytes(memoBuffer),
-      gasLimit = gasLimit
+      gasLimit = gasLimit,
+      destSupervisor = creditSupervisor
     )
 
     setReg(instance, 7, HostCallResult.OK)
 
-
-  /** Encode service ID as a 32-byte code hash (fixed-width little-endian
-    * encoding). Used for parent-child relationship verification in eject.
-    */
-  private def encodeServiceIdAsCodeHash(serviceId: Long): JamBytes =
-    val bytes = new Array[Byte](Hash.Size)
-    // Little-endian encoding of service ID in first 4 bytes
-    bytes(0) = (serviceId & 0xff).toByte
-    bytes(1) = ((serviceId >> 8) & 0xff).toByte
-    bytes(2) = ((serviceId >> 16) & 0xff).toByte
-    bytes(3) = ((serviceId >> 24) & 0xff).toByte
-    JamBytes(bytes)
+  private val NewSpecSize = 60
 
   /** Find the first available service index starting from a candidate.
     */

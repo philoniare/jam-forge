@@ -36,7 +36,7 @@ object InputExtractor:
   def entropyOutput(entropySource: Array[Byte]): Hash =
     BandersnatchWrapper.ensureLibraryLoaded()
     val vrfOutput =
-      try Option(BandersnatchWrapper.getIetfVrfOutput(entropySource)).filter(_.length == 32)
+      try Option(BandersnatchWrapper.getThinVrfOutput(entropySource)).filter(_.length == 32)
       catch case _: RuntimeException => None
     vrfOutput.fold(Hash(new Array[Byte](32)))(Hash(_))
 

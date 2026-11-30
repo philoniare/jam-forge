@@ -43,7 +43,7 @@ final class AuditorService(
     misbehaved: (Array[Byte], Offence) => Unit = (_, _) => (),
     /** Owner of this service's threads: the node's, or its own when made alone. */
     threads: NodeThreads = new NodeThreads,
-    vrfSign: (Array[Byte], Array[Byte], Array[Byte]) => Array[Byte] = BandersnatchWrapper.ietfVrfSign,
+    vrfSign: (Array[Byte], Array[Byte], Array[Byte]) => Array[Byte] = BandersnatchWrapper.thinVrfSign,
     audit: Option[WorkReport => Option[Boolean]] = None,
     finalityLagSlots: Long = AuditorService.FinalityLagSlots,
     maxResendsPerTick: Int = AuditorService.MaxResendsPerTick,
@@ -816,7 +816,7 @@ final class AuditorService(
           selected = known && {
             checks.vrfs.incrementAndGet()
             BandersnatchVrf
-              .ietfVrfVerify(t.bandersnatch(v), initialInput(t.vrfOutput), Array.emptyByteArray, evidence, onCaller = true)
+              .thinVrfVerify(t.bandersnatch(v), initialInput(t.vrfOutput), Array.emptyByteArray, evidence, onCaller = true)
               .exists(y => a.items.map(_._1).toSet.subsetOf(initialCores(t.q, y).toSet))
           }
         catch case scala.util.control.NonFatal(e) => logger.warn(s"CE144 from validator $v not verified: ${e.getMessage}")
@@ -845,14 +845,14 @@ final class AuditorService(
       if n == 0 then
         checks.vrfs.incrementAndGet()
         BandersnatchVrf
-          .ietfVrfVerify(t.bandersnatch(v), initialInput(t.vrfOutput), Array.emptyByteArray, evidence)
+          .thinVrfVerify(t.bandersnatch(v), initialInput(t.vrfOutput), Array.emptyByteArray, evidence)
           .exists(y => a.items.map(_._1).toSet.subsetOf(initialCores(t.q, y).toSet))
       else
         decodeLaterEvidence(evidence, a.items.size, t.validators.size).toOption.exists { perReport =>
           a.items.zip(perReport).forall { case ((_, h), (sig, noShows)) =>
             checks.vrfs.incrementAndGet()
             BandersnatchVrf
-              .ietfVrfVerify(t.bandersnatch(v), laterInput(t.vrfOutput, h, n), Array.emptyByteArray, sig)
+              .thinVrfVerify(t.bandersnatch(v), laterInput(t.vrfOutput, h, n), Array.emptyByteArray, sig)
               .exists { y =>
                 val needed = if negative.get(h).exists(_.nonEmpty) then 0 else noShowsNeeded(y, t.validators.size)
                 enoughNoShows(

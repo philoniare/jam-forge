@@ -1257,7 +1257,7 @@ object JamNode:
 
   def implementationVersion(version: String, gitSha: Option[String]): String =
     gitSha.fold(version)(sha => s"$version+${sha.take(8)}")
-  val GrayPaperVersion: String = "0.8.0"
+  val GrayPaperVersion: String = io.forge.jam.core.GpVersion.Name
 
   val AnyAddress: java.net.InetAddress = java.net.InetAddress.getByAddress(Array[Byte](0, 0, 0, 0))
 

@@ -32,5 +32,5 @@ class CryptoLocalFailureSpec extends AnyFunSuite with Matchers:
       .generateRingRoot(List.fill(ringSize)(BandersnatchPublicKey(new Array[Byte](32))), ringSize)
       .getOrElse(fail("ring root"))
     BandersnatchVrf.verifyRingProof(signature, commitment, Hash(new Array[Byte](32)), UByte(0), ringSize) shouldBe None
-    BandersnatchVrf.ietfVrfVerify(new Array[Byte](32), Array[Byte](1), Array.emptyByteArray, new Array[Byte](96)) shouldBe None
+    BandersnatchVrf.thinVrfVerify(new Array[Byte](32), Array[Byte](1), Array.emptyByteArray, new Array[Byte](96)) shouldBe None
   }

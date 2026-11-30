@@ -156,9 +156,9 @@ public class BandersnatchWrapper {
     );
 
     /**
-     * Get the VRF output from an IETF VRF signature.
+     * Get the VRF output from a Bandersnatch (Thin VRF) signature.
      */
-    public static native byte[] getIetfVrfOutput(byte[] signature);
+    public static native byte[] getThinVrfOutput(byte[] signature);
 
     /**
      * Get the VRF output hash (the ticket identifier) of a ring VRF signature, without verifying its proof.
@@ -176,14 +176,14 @@ public class BandersnatchWrapper {
     public static native byte[] publicFromSecret(byte[] secretBytes);
 
     /**
-     * Sign using IETF VRF.
+     * Sign using Thin VRF (IETF VRF before draft 35).
      */
-    public static native byte[] ietfVrfSign(byte[] secretBytes, byte[] vrfInput, byte[] auxData);
+    public static native byte[] thinVrfSign(byte[] secretBytes, byte[] vrfInput, byte[] auxData);
 
     /**
-     * Verify an IETF VRF signature.
+     * Verify a Thin VRF signature.
      */
-    public static native byte[] ietfVrfVerify(
+    public static native byte[] thinVrfVerify(
         byte[] publicBytes,
         byte[] vrfInput,
         byte[] auxData,
@@ -191,10 +191,10 @@ public class BandersnatchWrapper {
     );
 
     /**
-     * The same verification done wholly on the calling thread, where {@link #ietfVrfVerify} hands two thirds of it
-     * to the library's own threads. For a caller that runs beside other busy threads, as block import does.
+     * The same verification as {@link #thinVrfVerify}, under the name block import calls. Thin VRF verification runs
+     * wholly on the calling thread in both.
      */
-    public static native byte[] ietfVrfVerifyOnCaller(
+    public static native byte[] thinVrfVerifyOnCaller(
         byte[] publicBytes,
         byte[] vrfInput,
         byte[] auxData,

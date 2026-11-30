@@ -11,7 +11,7 @@ import scala.util.Random
 
 /**
  * Signature verification benchmark. Ed25519 single and batch (a full-config block's 1023
- * assurances), Bandersnatch IETF VRF (block seal and entropy), and Bandersnatch ring VRF (Safrole tickets) at ring
+ * assurances), Bandersnatch Thin VRF (block seal and entropy), and Bandersnatch ring VRF (Safrole tickets) at ring
  * sizes 6 (tiny) and 1023 (full), plus the ring commitment built at each epoch change.
  *
  * Args: optional subset of `ed25519`, `ietf`, `ring`. Prints `RESULT name value unit` lines; single-thread figures
@@ -64,16 +64,16 @@ object SignatureVerifyBench:
       val aux = rng.nextBytes(600)
       (BandersnatchWrapper.publicFromSecret(secret), input, aux, secret)
     }
-    def sign() = cases.map((_, in, aux, sk) => BandersnatchWrapper.ietfVrfSign(sk, in, aux))
+    def sign() = cases.map((_, in, aux, sk) => BandersnatchWrapper.thinVrfSign(sk, in, aux))
     val sigs = sign()
     def verify(): Unit = cases.zip(sigs).foreach { case ((pk, in, aux, _), sig) =>
-      if BandersnatchVrf.ietfVrfVerify(pk, in, aux, sig).isEmpty then throw new IllegalStateException("bad seal")
+      if BandersnatchVrf.thinVrfVerify(pk, in, aux, sig).isEmpty then throw new IllegalStateException("bad seal")
     }
     for _ <- 1 to 3 do { sign(); verify() }
     result("bandersnatch_ietf_sign", median(Seq.fill(Runs)(timeMs(sign())._2)) * 1000 / n, "us/sig")
     result("bandersnatch_ietf_verify", median(Seq.fill(Runs)(timeMs(verify())._2)) * 1000 / n, "us/sig")
     def verifyOnCaller(): Unit = cases.zip(sigs).foreach { case ((pk, in, aux, _), sig) =>
-      if BandersnatchVrf.ietfVrfVerify(pk, in, aux, sig, onCaller = true).isEmpty then
+      if BandersnatchVrf.thinVrfVerify(pk, in, aux, sig, onCaller = true).isEmpty then
         throw new IllegalStateException("bad seal")
     }
     for _ <- 1 to 3 do verifyOnCaller()
@@ -82,7 +82,7 @@ object SignatureVerifyBench:
     // until both are done, with nothing else running. us per pair.
     def pairs(onCaller: Boolean): Unit = cases.zip(sigs).grouped(2).foreach { g =>
       val started = g.map { case ((pk, in, aux, _), sig) =>
-        io.forge.jam.core.Parallel.async(BandersnatchVrf.ietfVrfVerify(pk, in, aux, sig, onCaller).isDefined)
+        io.forge.jam.core.Parallel.async(BandersnatchVrf.thinVrfVerify(pk, in, aux, sig, onCaller).isDefined)
       }
       if !started.map(io.forge.jam.core.Parallel.await).forall(identity) then throw new IllegalStateException("bad seal")
     }

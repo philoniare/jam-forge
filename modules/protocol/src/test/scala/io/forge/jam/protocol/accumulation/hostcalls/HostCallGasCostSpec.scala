@@ -18,6 +18,7 @@ class HostCallGasCostSpec extends HostCallTestBase:
     hostCalls.getGasCost(HostCall.CHECKPOINT, instance) shouldBe 103L
     hostCalls.getGasCost(HostCall.NEW, instance) shouldBe 3855L
     hostCalls.getGasCost(HostCall.UPGRADE, instance) shouldBe 1028L
+    hostCalls.getGasCost(HostCall.SUPERVISOR, instance) shouldBe 1000L
     hostCalls.getGasCost(HostCall.EJECT, instance) shouldBe 458L
     hostCalls.getGasCost(HostCall.QUERY, instance) shouldBe 643L
     hostCalls.getGasCost(HostCall.SOLICIT, instance) shouldBe 2193L
@@ -51,7 +52,7 @@ class HostCallGasCostSpec extends HostCallTestBase:
     hostCalls.getGasCost(HostCall.READ, instance) shouldBe (2407L + 55L + 50L)
   }
 
-  test("WRITE (5) charges 2442 + fnmemgas(3358,k) + fnmemgas(216,v), k=r8 v=r10") {
+  test("WRITE (5) charges 2442 + fnmemgas(3358,k) + fnmemgas(216,v), k=r9 v=r11") {
     val context = createTestContext()
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
@@ -59,12 +60,28 @@ class HostCallGasCostSpec extends HostCallTestBase:
     // k=32, v=203:
     // fnmemgas(3358,32) = ceil(3358*32/1024) = ceil(107456/1024) = 105
     // fnmemgas(216,203)  = ceil(216*203/1024) = ceil(43848/1024) = ceil(42.82..) = 43
-    instance.setReg(8, 32L)
-    instance.setReg(10, 203L)
+    instance.setReg(9, 32L)
+    instance.setReg(11, 203L)
     hostCalls.getGasCost(HostCall.WRITE, instance) shouldBe (2442L + 105L + 43L)
   }
 
-  test("BLESS (15) charges 422 + 20*n, n=r12") {
+  test("WRITE (5) gas ignores the service in r7 and the addresses in r8 and r10") {
+    val context = createTestContext()
+    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
+    val instance = createMockInstance()
+
+    instance.setReg(9, 32L)
+    instance.setReg(11, 203L)
+    val cost = hostCalls.getGasCost(HostCall.WRITE, instance)
+
+    instance.setReg(7, -1L)
+    instance.setReg(8, 0x7fffffffL)
+    instance.setReg(10, 0x7fffffffL)
+    hostCalls.getGasCost(HostCall.WRITE, instance) shouldBe cost
+    cost shouldBe HostCallGas.writeGas(ULong(32L), ULong(203L))
+  }
+
+  test("BLESS (16) charges 422 + 20*n, n=r12") {
     val context = createTestContext()
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
@@ -73,7 +90,7 @@ class HostCallGasCostSpec extends HostCallTestBase:
     hostCalls.getGasCost(HostCall.BLESS, instance) shouldBe (422L + 20L * 5L)
   }
 
-  test("DESIGNATE (17) charges 1100 + 302*z, z=r8 (NOT r7)") {
+  test("DESIGNATE (18) charges 1100 + 302*z, z=r8 (NOT r7)") {
     val context = createTestContext()
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
@@ -83,21 +100,23 @@ class HostCallGasCostSpec extends HostCallTestBase:
     hostCalls.getGasCost(HostCall.DESIGNATE, instance) shouldBe (1100L + 302L * 6L)
   }
 
-  test("TRANSFER (21) pre-charge is the base 575 only — t is per-outcome, charged by the handler on OK alone") {
+  test("TRANSFER (22) pre-charge is the base 575 only — t is per-outcome, charged by the handler on OK alone") {
     val context = createTestContext()
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
 
-    instance.setReg(9, 100L)
-    hostCalls.getGasCost(HostCall.TRANSFER, instance) shouldBe 575L
+    for memoAddr <- Seq(0x10000L, 0L) do
+      instance.setReg(12, memoAddr)
+      instance.setReg(11, 100L)
+      hostCalls.getGasCost(HostCall.TRANSFER, instance) shouldBe 575L
 
-    instance.setReg(9, 0L)
-    hostCalls.getGasCost(HostCall.TRANSFER, instance) shouldBe 575L
-    instance.setReg(9, Long.MaxValue)
-    hostCalls.getGasCost(HostCall.TRANSFER, instance) shouldBe 575L
+      instance.setReg(11, 0L)
+      hostCalls.getGasCost(HostCall.TRANSFER, instance) shouldBe 575L
+      instance.setReg(11, Long.MaxValue)
+      hostCalls.getGasCost(HostCall.TRANSFER, instance) shouldBe 575L
   }
 
-  test("PROVIDE (27) charges 3980 + fnmemgas(2264,z), z=r9") {
+  test("PROVIDE (28) charges 3980 + fnmemgas(2264,z), z=r9") {
     val context = createTestContext()
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
@@ -184,7 +203,7 @@ class HostCallGasCostSpec extends HostCallTestBase:
 
   test("memory-sized host-call costs are c + Σ ⌈L·ℓ/1024⌉ saturated as a whole, never wrapped negative") {
     val z = ULong(8522824353721756824L)
-    val huge = ULong(-1L)
+    val huge = ULong(-1L) // 2^64 - 1 unsigned
     def expected(c: Long, terms: (Long, ULong)*): Long =
       val u = (n: ULong) => BigInt(n.toString)
       val total = terms.foldLeft(BigInt(c)) { case (acc, (l, n)) => acc + (BigInt(l) * u(n) + 1023) / 1024 }
@@ -197,7 +216,8 @@ class HostCallGasCostSpec extends HostCallTestBase:
       "lookup" -> (HostCallGas.lookupGas(huge), expected(600L, 248L -> huge)),
       "fetch" -> (HostCallGas.fetchGas(ULong(14L), huge), expected(287L, 400L -> huge)),
       "historical_lookup" -> (HostCallGas.historicalLookupGas(huge), expected(1125L, 264L -> huge)),
-      "machine" -> (HostCallGas.machineGas(huge), expected(1862L, 112L -> huge)),
+      "compile (memory)" -> (HostCallGas.compileGas(ULong(0L), huge), expected(1862L, 264L -> huge)),
+      "compile (db)" -> (HostCallGas.compileGas(ULong(1L), huge), expected(1862L, 366L -> huge)),
       "peek" -> (HostCallGas.peekGas(huge), expected(377L, 336L -> huge)),
       "poke" -> (HostCallGas.pokeGas(huge), expected(297L, 224L -> huge))
     )

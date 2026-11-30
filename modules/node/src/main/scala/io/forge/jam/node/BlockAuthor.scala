@@ -49,7 +49,7 @@ final class BlockAuthor(
         ks <- validators
         attempt <- 0 until entries
         output <- BandersnatchVrf.getVrfOutput(
-          BandersnatchWrapper.ietfVrfSign(
+          BandersnatchWrapper.thinVrfSign(
             ks.bandersnatchSecret,
             SigningContext.safroleTicketInputData(sealEntropy, attempt.toByte),
             Array.emptyByteArray
@@ -272,7 +272,7 @@ final class BlockAuthor(
     val unsignedHeaderBytes =
       headerCodec.encode(unsealed).dropRight(96)
     val seal =
-      StageTimers.time("author/seal")(BandersnatchWrapper.ietfVrfSign(keys.bandersnatchSecret, sealVrfInput, unsignedHeaderBytes))
+      StageTimers.time("author/seal")(BandersnatchWrapper.thinVrfSign(keys.bandersnatchSecret, sealVrfInput, unsignedHeaderBytes))
     val block = Block(unsealed.copy(seal = JamBytes(seal)), extrinsic)
     if !guard.sealing(slot, Hashing.blake2b256(headerCodec.encode(block.header)), block) then
       logger.warn(s"block for slot $slot sealed but not released: this node may no longer author the slot")
@@ -331,10 +331,10 @@ object BlockAuthor:
   private[node] final case class Prepared(key: JamBytes, sealInput: Array[Byte], entropyVrf: Array[Byte])
 
   private[node] def entropySignature(keys: ValidatorKeySet, sealVrfInput: Array[Byte]): Array[Byte] =
-    val preSeal = BandersnatchWrapper.ietfVrfSign(keys.bandersnatchSecret, sealVrfInput, Array.empty)
-    BandersnatchWrapper.ietfVrfSign(
+    val preSeal = BandersnatchWrapper.thinVrfSign(keys.bandersnatchSecret, sealVrfInput, Array.empty)
+    BandersnatchWrapper.thinVrfSign(
       keys.bandersnatchSecret,
-      SigningContext.entropyInputData(BandersnatchWrapper.getIetfVrfOutput(preSeal)),
+      SigningContext.entropyInputData(BandersnatchWrapper.getThinVrfOutput(preSeal)),
       Array.empty
     )
 

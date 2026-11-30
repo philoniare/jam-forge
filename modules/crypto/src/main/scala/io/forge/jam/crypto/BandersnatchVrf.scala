@@ -304,19 +304,17 @@ object BandersnatchVrf:
       case _: RuntimeException | _: LinkageError => false
 
   /**
-   * Verify an IETF VRF signature and return the VRF output.
+   * Verify a Bandersnatch Thin VRF signature and return the VRF output.
    *
    * @param publicKey The Bandersnatch public key (32 bytes)
    * @param vrfInput The VRF input data (signing context + entropy + optional attempt)
    * @param auxData Auxiliary data bound to the signature (e.g., encoded header)
-   * @param signature The 96-byte IETF VRF signature (seal)
-   * @param onCaller Verify wholly on the calling thread. By default the native library spreads one verification
-   *                 over three threads, which is quickest for a caller with idle cores; a caller that already runs
-   *                 beside other busy threads (block import verifies the seal and the entropy source at once, during
-   *                 the state transition) passes true, so the verifications do not wait for each other's threads.
+   * @param signature The 96-byte Thin VRF signature (seal)
+   * @param onCaller Kept for block import, which verifies the seal and the entropy source at once beside the state
+   *                 transition. ark-vrf's Thin VRF verification runs wholly on the calling thread either way.
    * @return Some(vrfOutput) if verification succeeds, None otherwise
    */
-  def ietfVrfVerify(
+  def thinVrfVerify(
     publicKey: Array[Byte],
     vrfInput: Array[Byte],
     auxData: Array[Byte],
@@ -326,8 +324,8 @@ object BandersnatchVrf:
     JniBandersnatchWrapper.ensureLibraryLoaded() // throws for a local failure: see the object's comment
     try
       val result =
-        if onCaller then JniBandersnatchWrapper.ietfVrfVerifyOnCaller(publicKey, vrfInput, auxData, signature)
-        else JniBandersnatchWrapper.ietfVrfVerify(publicKey, vrfInput, auxData, signature)
+        if onCaller then JniBandersnatchWrapper.thinVrfVerifyOnCaller(publicKey, vrfInput, auxData, signature)
+        else JniBandersnatchWrapper.thinVrfVerify(publicKey, vrfInput, auxData, signature)
       if result == null || result.length != 32 then
         None
       else
@@ -336,9 +334,9 @@ object BandersnatchVrf:
       case _: RuntimeException => None
 
   /**
-   * Extract VRF output from an IETF VRF signature without verification.
+   * Extract VRF output from a Thin VRF signature without verification.
    *
-   * @param signature The 96-byte IETF VRF signature
+   * @param signature The 96-byte Thin VRF signature
    * @return Some(vrfOutput) with 32-byte output, None on failure
    */
   /**
@@ -356,7 +354,7 @@ object BandersnatchVrf:
   def getVrfOutput(signature: Array[Byte]): Option[Array[Byte]] =
     JniBandersnatchWrapper.ensureLibraryLoaded() // throws for a local failure: see the object's comment
     try
-      val result = JniBandersnatchWrapper.getIetfVrfOutput(signature)
+      val result = JniBandersnatchWrapper.getThinVrfOutput(signature)
       if result == null || result.length != 32 then
         None
       else

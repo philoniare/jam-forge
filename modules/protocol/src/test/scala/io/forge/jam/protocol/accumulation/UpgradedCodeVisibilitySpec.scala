@@ -52,7 +52,7 @@ class UpgradedCodeVisibilitySpec extends AnyFunSuite with Matchers:
 
     def upgrade(hash: JamBytes): ULong =
       vm.writeBytes(in1, hash.toArray)
-      call(HostCall.UPGRADE, 7 -> in1.toLong, 8 -> 0L, 9 -> 0L)
+      call(HostCall.UPGRADE, 7 -> -1L, 8 -> in1.toLong, 9 -> 0L, 10 -> 0L)
 
     def provide(blob: JamBytes): ULong =
       vm.writeBytes(in1, blob.toArray)
@@ -88,7 +88,7 @@ class UpgradedCodeVisibilitySpec extends AnyFunSuite with Matchers:
         val selfTransfer =
           DeferredTransfer(source = S, destination = S, amount = 0L, memo = JamBytes.zeros(128), gasLimit = 10_000L)
         AccumulationOneResult(ctx.collapse(ExitReason.HALT), List(selfTransfer), None, 1L,
-          ctx.getProvisions(ExitReason.HALT))
+          ctx.getProvisions(ExitReason.HALT), ctx.getModifiedAccounts(ExitReason.HALT))
       else
         val r = super.executeService(partialState, timeslot, serviceId, gasLimit, entropy, operands, executionMode,
           storageView)

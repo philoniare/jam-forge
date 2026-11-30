@@ -49,35 +49,33 @@ class AccumulationExecutor(
     val storedHash =
       if held.isDefined then None
       else storageView.flatMap(_.storedValueHash(StateKey.computeServiceDataStateKey(serviceId, 0xfffffffeL, codeKey)))
-    val cached = storedHash.flatMap(h => StageTimers.time("acc/service-module-stored")(ServiceCode.storedModule(codeKey, h)))
+    val cached = storedHash.flatMap(h => StageTimers.time("acc/service-module-stored")(ServiceCode.stored(codeKey, h)))
+    // GP #582: the size limit applies to the whole blob, metadata included.
+    if cached.exists(_.sourceSize > constants.Cmaxservicecodesize) then
+      return createEmptyResult(partialState, Some(serviceId), operands, elapsed)
     val module: Option[InterpretedModule] =
-      if cached.isDefined then cached
+      if cached.isDefined then cached.map(_.module)
       else
         val preimage = held.orElse(readOwnPreimage(partialState, serviceId, codeHash.bytes.toArray, storageView))
         if preimage.isEmpty then
           return createEmptyResult(partialState, Some(serviceId), operands, elapsed)
+        if preimage.get.length > constants.Cmaxservicecodesize then
+          return createEmptyResult(partialState, Some(serviceId), operands, elapsed)
         // The process-wide module cache only returns a module built from identical code bytes, so the blob is read
         // without an extra copy of the preimage.
         val code = extractCodeBlob(preimage.get.toArrayUnsafe)
-        if code.isEmpty || code.get.isEmpty || code.get.length > constants.Cmaxservicecodesize
-        then return createEmptyResult(partialState, Some(serviceId), operands, elapsed)
+        if code.isEmpty || code.get.isEmpty then
+          return createEmptyResult(partialState, Some(serviceId), operands, elapsed)
         StageTimers.time("acc/service-module")(storedHash match
           case Some(h) => ServiceCode.module(codeKey, code.get, h, preimage.get.length.toLong)
           case None    => getOrCompileModule(code.get, codeKey))
     val compileNanos = elapsed
 
     // Apply incoming transfer balances before execution
-    val transferBalance = operands.collect {
-      case AccumulationOperand.Transfer(t) => t.amount
-    }.sum
     val postTransferState = StageTimers.time("acc/service-deepcopy")(partialState.deepCopy())
-    val deepCopiedAccount = postTransferState.accounts(serviceId)
     postTransferState.accounts = postTransferState.accounts.updated(
       serviceId,
-      deepCopiedAccount.copy(
-        info = deepCopiedAccount.info
-          .copy(balance = deepCopiedAccount.info.balance + transferBalance)
-      )
+      creditTransfers(postTransferState.accounts(serviceId), operands)
     )
 
     // Calculate initial nextAccountIndex:
@@ -103,7 +101,8 @@ class AccumulationExecutor(
       entropy = entropy,
       nextAccountIndex = nextAccountIndex,
       minPublicServiceIndex = minPublicServiceIndex,
-      storageView = storageView
+      storageView = storageView,
+      initialModifiedAccounts = transferModified(serviceId, operands)
     )
 
     // Execute PVM
@@ -132,8 +131,29 @@ class AccumulationExecutor(
       yieldHash = yieldHash,
       gasUsed = execResult.gasUsed,
       provisions = context.getProvisions(execResult.exitReason),
+      modifiedAccounts = context.getModifiedAccounts(execResult.exitReason),
       cost = AccumulateCost.of(ExecCost(execResult.gasUsed, elapsed), compileNanos, meter)
     )
+
+  private def creditTransfers(account: ServiceAccount, operands: List[AccumulationOperand]): ServiceAccount =
+    var regular = 0L
+    var supervisor = 0L
+    operands.foreach {
+      case AccumulationOperand.Transfer(t) =>
+        if t.destSupervisor then supervisor += t.amount else regular += t.amount
+      case _ => ()
+    }
+    if regular == 0L && supervisor == 0L then account
+    else
+      account.copy(info =
+        account.info.copy(
+          balance = account.info.balance + regular,
+          supervisorBalance = account.info.supervisorBalance + supervisor
+        )
+      )
+
+  private def transferModified(serviceId: Long, operands: List[AccumulationOperand]): Set[Long] =
+    if operands.exists(_.isInstanceOf[AccumulationOperand.Transfer]) then Set(serviceId) else Set.empty
 
   /** Execute PVM code with host call handling.
     */
@@ -235,34 +255,21 @@ class AccumulationExecutor(
       operands: List[AccumulationOperand],
       elapsedNanos: Long
   ): AccumulationOneResult =
-    val finalState = serviceId match
-      case Some(sid) =>
-        val transferBalance = operands.collect {
-          case AccumulationOperand.Transfer(t) => t.amount
-        }.sum
-        if transferBalance != 0 then
-          state.accounts.get(sid) match
-            case Some(account) =>
-              val shallowCopy = state.shallowCopyWithAccountUpdate(
-                sid,
-                account.copy(info =
-                  account.info.copy(balance =
-                    account.info.balance + transferBalance
-                  )
-                )
-              )
-              shallowCopy
-            case None => state
-        else state
-      case None => state
+    val (finalState, modified) = serviceId.flatMap(sid => state.accounts.get(sid).map(sid -> _)) match
+      case Some((sid, account)) =>
+        val credited = creditTransfers(account, operands)
+        val post = if credited eq account then state else state.shallowCopyWithAccountUpdate(sid, credited)
+        (post, transferModified(sid, operands))
+      case None => (state, Set.empty[Long])
 
     AccumulationOneResult(
-      finalState,
-      List.empty,
-      None,
-      0L,
-      Set.empty,
-      AccumulateCost.zero.copy(calls = 1, total = ExecCost(0L, elapsedNanos))
+      postState = finalState,
+      deferredTransfers = List.empty,
+      yieldHash = None,
+      gasUsed = 0L,
+      provisions = Set.empty,
+      modifiedAccounts = modified,
+      cost = AccumulateCost.zero.copy(calls = 1, total = ExecCost(0L, elapsedNanos))
     )
 
 /** Result of PVM execution.

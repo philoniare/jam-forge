@@ -23,7 +23,6 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
     new MockPvmInstance(memorySize = 0x1000, initialGas = gas) // Only 4KB
 
   // ===========================================================================
-  // FETCH (1) - OOB Tests
   // ===========================================================================
 
   test("FETCH: PANICs when output address is out of bounds") {
@@ -64,7 +63,6 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // LOOKUP (2) - OOB and PANIC Tests
   // ===========================================================================
 
   test("LOOKUP: throws PANIC when hash address is out of bounds") {
@@ -117,7 +115,6 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // READ (3) - PANIC Tests
   // ===========================================================================
 
   test("READ: throws PANIC when key address is out of bounds") {
@@ -139,7 +136,6 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // WRITE (4) - PANIC Tests
   // ===========================================================================
 
   test("WRITE: throws PANIC when key address is out of bounds") {
@@ -147,10 +143,11 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createSmallMemoryInstance()
 
-    instance.setReg(7, 0x10000) // key address OUT OF BOUNDS
-    instance.setReg(8, 4) // key length
-    instance.setReg(9, 0x100) // value address (valid)
-    instance.setReg(10, 10) // value length
+    instance.setReg(7, -1L)
+    instance.setReg(8, 0x10000) // key address OUT OF BOUNDS
+    instance.setReg(9, 4) // key length
+    instance.setReg(10, 0x100) // value address (valid)
+    instance.setReg(11, 10) // value length
 
     val exception = intercept[HostCallPanic] {
       hostCalls.dispatch(HostCall.WRITE, instance)
@@ -168,10 +165,11 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
     val keyAddr = 0x100
     instance.writeBytes(keyAddr, key)
 
-    instance.setReg(7, keyAddr) // valid key address
-    instance.setReg(8, 4) // key length
-    instance.setReg(9, 0x10000) // value address OUT OF BOUNDS
-    instance.setReg(10, 10) // value length
+    instance.setReg(7, -1L)
+    instance.setReg(8, keyAddr) // valid key address
+    instance.setReg(9, 4) // key length
+    instance.setReg(10, 0x10000) // value address OUT OF BOUNDS
+    instance.setReg(11, 10) // value length
 
     val exception = intercept[HostCallPanic] {
       hostCalls.dispatch(HostCall.WRITE, instance)
@@ -180,7 +178,6 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // INFO (5) - PANIC Tests (OOB on write)
   // ===========================================================================
 
   test("INFO: throws PANIC when output address is out of bounds") {
@@ -191,7 +188,7 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
     instance.setReg(7, -1L) // current service
     instance.setReg(8, 0x10000) // output address OUT OF BOUNDS
     instance.setReg(9, 0) // offset
-    instance.setReg(10, 96) // length
+    instance.setReg(10, 112) // length
 
     val exception = intercept[HostCallPanic] {
       hostCalls.dispatch(HostCall.INFO, instance)
@@ -200,7 +197,6 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // QUERY (22) - PANIC Tests
   // ===========================================================================
 
   test("QUERY: throws PANIC when hash address is out of bounds") {
@@ -208,8 +204,9 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createSmallMemoryInstance()
 
-    instance.setReg(7, 0x10000) // hash address OUT OF BOUNDS
-    instance.setReg(8, 100) // length
+    instance.setReg(7, -1L)
+    instance.setReg(8, 0x10000) // hash address OUT OF BOUNDS
+    instance.setReg(9, 100) // length
 
     val exception = intercept[HostCallPanic] {
       hostCalls.dispatch(HostCall.QUERY, instance)
@@ -218,7 +215,6 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // SOLICIT (23) - PANIC Tests
   // ===========================================================================
 
   test("SOLICIT: throws PANIC when hash address is out of bounds") {
@@ -226,8 +222,9 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createSmallMemoryInstance()
 
-    instance.setReg(7, 0x10000) // hash address OUT OF BOUNDS
-    instance.setReg(8, 100) // length
+    instance.setReg(7, -1L)
+    instance.setReg(8, 0x10000) // hash address OUT OF BOUNDS
+    instance.setReg(9, 100) // length
 
     val exception = intercept[HostCallPanic] {
       hostCalls.dispatch(HostCall.SOLICIT, instance)
@@ -236,7 +233,6 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // FORGET (24) - PANIC Tests
   // ===========================================================================
 
   test("FORGET: throws PANIC when hash address is out of bounds") {
@@ -244,8 +240,9 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createSmallMemoryInstance()
 
-    instance.setReg(7, 0x10000) // hash address OUT OF BOUNDS
-    instance.setReg(8, 100) // length
+    instance.setReg(7, -1L)
+    instance.setReg(8, 0x10000) // hash address OUT OF BOUNDS
+    instance.setReg(9, 100) // length
 
     val exception = intercept[HostCallPanic] {
       hostCalls.dispatch(HostCall.FORGET, instance)
@@ -254,7 +251,6 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // YIELD (25) - PANIC Tests
   // ===========================================================================
 
   test("YIELD: throws PANIC when hash address is out of bounds") {
@@ -271,7 +267,6 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // PROVIDE (26) - PANIC Tests
   // ===========================================================================
 
   test("PROVIDE: throws PANIC when blob address is out of bounds") {
@@ -293,7 +288,6 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // BLESS (14) - PANIC Tests
   // ===========================================================================
 
   test("BLESS: throws PANIC when assigners address is out of bounds") {
@@ -315,7 +309,6 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // ASSIGN (15) - PANIC Tests
   // ===========================================================================
 
   test("ASSIGN: throws PANIC when auth queue address is out of bounds") {
@@ -336,7 +329,6 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // DESIGNATE (16) - PANIC Tests
   // ===========================================================================
 
   test("DESIGNATE: throws PANIC when validator keys address is out of bounds") {
@@ -356,20 +348,17 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // NEW (18) - PANIC Tests
   // ===========================================================================
 
-  test("NEW: throws PANIC when code hash address is out of bounds") {
+  test("NEW: throws PANIC when the service description address is out of bounds") {
     val context = createTestContext(balance = 10000000L)
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createSmallMemoryInstance()
 
-    instance.setReg(7, 0x10000) // code hash address OUT OF BOUNDS
-    instance.setReg(8, 100) // code length
-    instance.setReg(9, 100L) // minAccumulateGas
-    instance.setReg(10, 50L) // minMemoGas
-    instance.setReg(11, 0L) // gratisStorage
-    instance.setReg(12, 0L) // requestedServiceId
+    instance.setReg(7, -1L)
+    instance.setReg(8, 0L) // requestedServiceId
+    instance.setReg(9, 0L)
+    instance.setReg(10, 0x10000)
 
     val exception = intercept[HostCallPanic] {
       hostCalls.dispatch(HostCall.NEW, instance)
@@ -378,7 +367,6 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // UPGRADE (19) - PANIC Tests
   // ===========================================================================
 
   test("UPGRADE: throws PANIC when code hash address is out of bounds") {
@@ -386,9 +374,10 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createSmallMemoryInstance()
 
-    instance.setReg(7, 0x10000) // code hash address OUT OF BOUNDS
-    instance.setReg(8, 200L) // minAccumulateGas
-    instance.setReg(9, 100L) // minMemoGas
+    instance.setReg(7, -1L)
+    instance.setReg(8, 0x10000) // code hash address OUT OF BOUNDS
+    instance.setReg(9, 200L) // minAccumulateGas
+    instance.setReg(10, 100L) // minMemoGas
 
     val exception = intercept[HostCallPanic] {
       hostCalls.dispatch(HostCall.UPGRADE, instance)
@@ -397,7 +386,6 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // TRANSFER (20) - PANIC Tests
   // ===========================================================================
 
   test("TRANSFER: throws PANIC when memo address is out of bounds") {
@@ -427,10 +415,12 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createSmallMemoryInstance()
 
-    instance.setReg(7, destId)
-    instance.setReg(8, 500L) // amount
-    instance.setReg(9, 100L) // gasLimit
-    instance.setReg(10, 0x10000) // memo address OUT OF BOUNDS
+    instance.setReg(7, -1L)
+    instance.setReg(8, destId)
+    instance.setReg(9, 0L)
+    instance.setReg(10, 500L) // amount
+    instance.setReg(11, 100L) // gasLimit
+    instance.setReg(12, 0x10000) // memo address OUT OF BOUNDS
 
     val exception = intercept[HostCallPanic] {
       hostCalls.dispatch(HostCall.TRANSFER, instance)
@@ -439,19 +429,37 @@ class MemoryEdgeCaseSpec extends HostCallTestBase:
   }
 
   // ===========================================================================
-  // EJECT (21) - PANIC Tests
   // ===========================================================================
 
-  test("EJECT: throws PANIC when preimage hash address is out of bounds") {
+  test("EJECT: takes no hash address, so an out-of-bounds r8 does not panic") {
     val context = createTestContext()
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createSmallMemoryInstance()
 
-    instance.setReg(7, 200L) // target service
-    instance.setReg(8, 0x10000) // preimage hash address OUT OF BOUNDS
+    instance.setReg(7, 200L)
+    instance.setReg(8, 0x10000)
 
-    val exception = intercept[HostCallPanic] {
-      hostCalls.dispatch(HostCall.EJECT, instance)
-    }
-    exception.getMessage should include("PANIC")
+    noException should be thrownBy hostCalls.dispatch(HostCall.EJECT, instance)
+    spire.math.ULong(instance.reg(7)) shouldBe HostCallResult.WHO
+  }
+
+
+  test("TRANSFER with a zero memo address is immediate and reads no memo") {
+    val context = createTestContextWith(
+      100L,
+      Map(100L -> createTestAccount(10000L), 200L -> createJuniorAccount(supervisor = 100L, balance = 1000L))
+    )
+    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
+    val instance = new MockPvmInstance(memorySize = 0, initialGas = 1000000L)
+
+    instance.setReg(7, -1L)
+    instance.setReg(8, 200L)
+    instance.setReg(9, 0L)
+    instance.setReg(10, 500L)
+    instance.setReg(11, 0L)
+    instance.setReg(12, 0L)
+
+    noException should be thrownBy hostCalls.dispatch(HostCall.TRANSFER, instance)
+    spire.math.ULong(instance.reg(7)) shouldBe HostCallResult.OK
+    context.x.accounts(200L).info.balance shouldBe 1500L
   }

@@ -154,7 +154,8 @@ class RecompiledInvokeSpec extends AnyFunSuite with Matchers:
     val outer = new MockPvmInstance(memorySize = 0x100000, initialGas = Long.MaxValue / 2)
     val seen = List.newBuilder[Any]
     outer.writeBytes(CodeAt, v.program) shouldBe true
-    val n = call(hc, outer, HostCall.MACHINE, CodeAt.toLong, v.program.length.toLong, v.pc)
+    val handle = call(hc, outer, HostCall.COMPILE, 0L, CodeAt.toLong, v.program.length.toLong)
+    val n = if ULong(handle) == HostCallResult.HUH then handle else call(hc, outer, HostCall.MACHINE, handle, v.pc)
     seen += s"machine ${ULong(n)}"
     if ULong(n) == HostCallResult.HUH then return seen.result()
 
@@ -190,7 +191,7 @@ class RecompiledInvokeSpec extends AnyFunSuite with Matchers:
     val after = block(outer)
     invoke(10_000L, after.drop(1).toArray) // resume where the first run stopped, with gas to spare
     invoke(3L, block(outer).drop(1).toArray) // and once with too little gas for most blocks
-    seen += s"expunge pc=${ULong(call(hc, outer, HostCall.EXPUNGE, n))}"
+    seen += s"expunge pc=${ULong(call(hc, outer, HostCall.EXPUNGE, 0L, n))}"
     seen.result()
 
   private lazy val vectors: List[Vector] =

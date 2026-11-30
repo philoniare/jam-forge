@@ -72,7 +72,9 @@ class AuthoringSpec extends AnyFunSuite with Matchers with NodeFixture:
       (2L to 11L).foreach(authorAndImport)
       val first = authorAndImport(12)
       val mark = first.header.epochMark.getOrElse(fail("no epoch mark"))
-      mark.validators(5).ed25519.bytes.forall(_ == 0) shouldBe true
+      // GP #543: an offender's keys become the null key, whose Ed25519 part is 0x02 followed by zeros.
+      val nullKey = io.forge.jam.core.types.epoch.ValidatorKey.nullKey
+      mark.validators(5).ed25519.bytes.toSeq shouldBe nullKey.ed25519.bytes.toSeq
       mark.validators(5).bandersnatch.bytes.forall(_ == 0) shouldBe true
       b.chain.best.slot shouldBe 12L
     finally

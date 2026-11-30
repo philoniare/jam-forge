@@ -171,7 +171,7 @@ class StateDownloadSpec extends AnyFunSuite with Matchers with LoopbackFixture:
       val head = a.chain.best
       val (_, bToA) = join(a, b, serving)
       var malformed = 0
-      StateDownload.request(head.hash, maxBytes = 2048, malformed = _ => malformed += 1, bound = _ => 1000)(bToA, first) shouldBe None
+      StateDownload.request(head.hash, maxBytes = 2048, malformed = _ => malformed += 1, bound = _ => 100)(bToA, first) shouldBe None
       malformed shouldBe 1
       StateDownload.request(head.hash, maxBytes = 2048, malformed = _ => malformed += 1)(bToA, first).isDefined shouldBe true
       malformed shouldBe 1

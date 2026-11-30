@@ -43,7 +43,7 @@ object HeaderChecks:
             else
               val vrfInput = SigningContext.fallbackSealInputData(entropy)
               checks.start {
-                val vrfResult = BandersnatchVrf.ietfVrfVerify(
+                val vrfResult = BandersnatchVrf.thinVrfVerify(
                   blockAuthorKey.bytes,
                   vrfInput,
                   encodedHeader,
@@ -61,7 +61,7 @@ object HeaderChecks:
             val ticket = tickets(slotIndex)
             val vrfInput = SigningContext.safroleTicketInputData(entropy, ticket.attempt.toByte)
             checks.start {
-              val vrfResult = BandersnatchVrf.ietfVrfVerify(
+              val vrfResult = BandersnatchVrf.thinVrfVerify(
                 blockAuthorKey.bytes,
                 vrfInput,
                 encodedHeader,
@@ -101,7 +101,7 @@ object HeaderChecks:
         BandersnatchVrf.getVrfOutput(block.header.seal.toArray) match
           case None => Some(PipelineError.HeaderErr(HeaderErrorCode.BadSealSignature))
           case Some(sealVrfOutput) =>
-            val vrfResult = BandersnatchVrf.ietfVrfVerify(
+            val vrfResult = BandersnatchVrf.thinVrfVerify(
               blockAuthorKey.bytes,
               SigningContext.entropyInputData(sealVrfOutput),
               Array.empty[Byte],

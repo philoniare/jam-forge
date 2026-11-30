@@ -1,265 +1,186 @@
 package io.forge.jam.protocol.accumulation.hostcalls
 
 import io.forge.jam.core.JamBytes
-import io.forge.jam.core.primitives.Hash
 import io.forge.jam.protocol.accumulation._
 import io.forge.jam.protocol.pvmhost.*
 import io.forge.jam.protocol.state.*
 import spire.math.ULong
 
-import scala.collection.mutable
-
 /**
- * Tests for EJECT (21) host call.
+ * Tests for EJECT (23) host call.
  * Removes service accounts.
  */
 class EjectHostCallSpec extends HostCallTestBase:
 
-  test("EJECT: returns WHO when trying to eject self") {
-    val context = createTestContext(serviceIndex = 100L)
+  private val slot = 1000L
+
+  private def emptyJunior(
+      balance: Long = 5000L,
+      supervisorBalance: Long = 0L,
+      supervisor: Long = 100L,
+      items: Int = 0,
+      creationSlot: Long = 0L
+  ): ServiceAccount =
+    ServiceAccount.empty(
+      createTestServiceInfo(balance).copy(
+        supervisorBalance = supervisorBalance,
+        supervisor = supervisor,
+        items = items,
+        bytesUsed = 0L,
+        creationSlot = creationSlot
+      )
+    )
+
+  private def contextWith(target: ServiceAccount, caller: Long = 100L): AccumulationContext =
+    createTestContextWith(caller, Map(100L -> createTestAccount(10000000L), 200L -> target), timeslot = slot)
+
+  private def eject(context: AccumulationContext, service: Long, instance: MockPvmInstance = createMockInstance()): ULong =
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
-
-    val preimageHash = Array.fill[Byte](32)(0x42.toByte)
-    val hashAddr = 0x10000
-    instance.writeBytes(hashAddr, preimageHash)
-
-    instance.setReg(7, 100L) // Same as caller's service ID
-    instance.setReg(8, hashAddr)
-
+    instance.setReg(7, service)
     hostCalls.dispatch(HostCall.EJECT, instance)
+    ULong(instance.reg(7))
 
-    ULong(instance.reg(7)) shouldBe HostCallResult.WHO
+  test("EJECT: returns HUH when trying to eject self") {
+    val context = createTestContext(serviceIndex = 100L)
+
+    eject(context, 100L) shouldBe HostCallResult.HUH // Same as caller's service ID
+    context.x.accounts.contains(100L) shouldBe true
+    context.modifiedAccounts shouldBe empty
   }
 
   test("EJECT: returns WHO when target service does not exist") {
     val context = createTestContext()
-    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
 
-    val preimageHash = Array.fill[Byte](32)(0x42.toByte)
-    val hashAddr = 0x10000
-    instance.writeBytes(hashAddr, preimageHash)
-
-    instance.setReg(7, 999L) // Non-existent service
-    instance.setReg(8, hashAddr)
-
-    hostCalls.dispatch(HostCall.EJECT, instance)
-
-    ULong(instance.reg(7)) shouldBe HostCallResult.WHO
+    eject(context, 999L) shouldBe HostCallResult.WHO // Non-existent service
+    context.modifiedAccounts shouldBe empty
   }
 
-  test("EJECT: returns WHO when target code hash doesn't match caller service ID") {
-    val context = createTestContext(serviceIndex = 100L)
-    // Add target service with different code hash
-    val targetService = createTestAccount(1000L)
-    context.x.accounts = context.x.accounts.updated(200L, targetService)
+  test("EJECT: returns HUH when the caller is not the target's supervisor") {
+    val context = contextWith(emptyJunior(supervisor = 0L))
 
-    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
-
-    val preimageHash = Array.fill[Byte](32)(0x42.toByte)
-    val hashAddr = 0x10000
-    instance.writeBytes(hashAddr, preimageHash)
-
-    instance.setReg(7, 200L)
-    instance.setReg(8, hashAddr)
-
-    hostCalls.dispatch(HostCall.EJECT, instance)
-
-    ULong(instance.reg(7)) shouldBe HostCallResult.WHO
+    eject(context, 200L) shouldBe HostCallResult.HUH
+    context.x.accounts.contains(200L) shouldBe true
+    context.modifiedAccounts shouldBe empty
   }
 
-  test("EJECT: returns HUH when target has items != 2") {
-    val context = createTestContext(serviceIndex = 100L)
-    // Create target with matching code hash (100L encoded as hash) but wrong items count
-    val encodedServiceId = {
-      val buffer = java.nio.ByteBuffer.allocate(32).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-      buffer.putInt(100) // Encode caller service ID
-      JamBytes(buffer.array())
-    }
-    val targetInfo = createTestServiceInfo(1000L).copy(
-      codeHash = Hash(encodedServiceId.toArray),
-      items = 5 // Wrong: should be 2
-    )
-    val targetService = ServiceAccount(
-      info = targetInfo,
-      storage = Map.empty,
-      preimages = Map.empty,
-      preimageRequests = Map.empty,
-      lastAccumulated = 0L
-    )
-    context.x.accounts = context.x.accounts.updated(200L, targetService)
+  test("EJECT: returns HUH when target has items != 0") {
+    for items <- Seq(1, 2, 5) do
+      withClue(s"items = $items: ") {
+        val context = contextWith(emptyJunior(items = items))
 
-    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
-
-    val preimageHash = Array.fill[Byte](32)(0x42.toByte)
-    val hashAddr = 0x10000
-    instance.writeBytes(hashAddr, preimageHash)
-
-    instance.setReg(7, 200L)
-    instance.setReg(8, hashAddr)
-
-    hostCalls.dispatch(HostCall.EJECT, instance)
-
-    ULong(instance.reg(7)) shouldBe HostCallResult.HUH
+        eject(context, 200L) shouldBe HostCallResult.HUH
+        context.x.accounts.contains(200L) shouldBe true
+        context.x.accounts(100L).info.balance shouldBe 10000000L
+        context.modifiedAccounts shouldBe empty
+      }
   }
 
-  test("EJECT: returns HUH when preimage request not found") {
-    val context = createTestContext(serviceIndex = 100L)
-    // Create target with matching code hash and items = 2, but no preimage request
-    val encodedServiceId = {
-      val buffer = java.nio.ByteBuffer.allocate(32).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-      buffer.putInt(100)
-      JamBytes(buffer.array())
-    }
-    val targetInfo = createTestServiceInfo(1000L).copy(
-      codeHash = Hash(encodedServiceId.toArray),
-      items = 2
-    )
-    val targetService = ServiceAccount(
-      info = targetInfo,
-      storage = Map.empty,
-      preimages = Map.empty,
-      preimageRequests = Map.empty, // No preimage requests!
-      lastAccumulated = 0L
-    )
-    context.x.accounts = context.x.accounts.updated(200L, targetService)
+  test("EJECT: takes no hash argument and reads no memory") {
+    for r8 <- Seq(0L, UnmappedAddr.toLong, -1L) do
+      withClue(s"r8 = ${ULong(r8)}: ") {
+        val context = contextWith(emptyJunior())
+        val instance = new MockPvmInstance(memorySize = 0, initialGas = 1000000L)
+        instance.setReg(8, r8)
 
-    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
-
-    val preimageHash = Array.fill[Byte](32)(0x42.toByte)
-    val hashAddr = 0x10000
-    instance.writeBytes(hashAddr, preimageHash)
-
-    instance.setReg(7, 200L)
-    instance.setReg(8, hashAddr)
-
-    hostCalls.dispatch(HostCall.EJECT, instance)
-
-    ULong(instance.reg(7)) shouldBe HostCallResult.HUH
+        noException should be thrownBy eject(context, 200L, instance)
+        ULong(instance.reg(7)) shouldBe HostCallResult.OK
+        context.x.accounts.contains(200L) shouldBe false
+      }
   }
 
-  test("EJECT: returns HUH when hold period not expired") {
-    // Create context with timeslot
-    // TINY config has preimageExpungePeriod = 32
-    val state = PartialState(
-      accounts = Map(100L -> createTestAccount(10000000L)),
-      stagingSet = mutable.ListBuffer.empty,
-      authQueue = Vector.empty,
-      manager = 0L,
-      assigners = mutable.ListBuffer.empty,
-      delegator = 0L,
-      registrar = 0L,
-      alwaysAccers = mutable.Map.empty
-    )
-    val context = AccumulationContext(state, 100L, 1000L, JamBytes.zeros(32))
+  test("EJECT: returns HUH when the target was created in the current slot") {
+    val context = contextWith(emptyJunior(creationSlot = slot))
 
-    // Create target with matching code hash and items = 2
-    val encodedServiceId = {
-      val buffer = java.nio.ByteBuffer.allocate(32).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-      buffer.putInt(100)
-      JamBytes(buffer.array())
-    }
-    val targetInfo = createTestServiceInfo(1000L).copy(
-      codeHash = Hash(encodedServiceId.toArray),
-      items = 2,
-      bytesUsed = 81 // So derivedLength = max(81, 81) - 81 = 0
-    )
+    eject(context, 200L) shouldBe HostCallResult.HUH
+    context.x.accounts.contains(200L) shouldBe true
+    context.modifiedAccounts shouldBe empty
 
-    // Add preimage request with 2 timeslots but NOT expired
-    // TINY: preimageExpungePeriod = 32
-    // context.timeslot = 1000
-    // minHoldSlot = max(0, 1000 - 32) = 968
-    // timeslots(1) = 999 >= 968, so NOT expired (should return HUH)
-    val preimageHash = Array.fill[Byte](32)(0x42.toByte)
-    val key = PreimageKey(Hash(preimageHash), 0)
-    val targetService = ServiceAccount(
-      info = targetInfo,
-      storage = Map.empty,
-      preimages = Map.empty,
-      preimageRequests = Map(key -> PreimageRequest(List(900L, 999L))), // 2 timeslots, not expired
-      lastAccumulated = 0L
-    )
-
-    context.x.accounts = context.x.accounts.updated(200L, targetService)
-
-    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
-
-    val hashAddr = 0x10000
-    instance.writeBytes(hashAddr, preimageHash)
-
-    instance.setReg(7, 200L)
-    instance.setReg(8, hashAddr)
-
-    hostCalls.dispatch(HostCall.EJECT, instance)
-
-    ULong(instance.reg(7)) shouldBe HostCallResult.HUH
+    eject(contextWith(emptyJunior(creationSlot = slot - 1)), 200L) shouldBe HostCallResult.OK
   }
 
   test("EJECT: returns OK on successful ejection") {
-    // Create context with high timeslot for expiration
-    val state = PartialState(
-      accounts = Map(100L -> createTestAccount(10000000L)),
-      stagingSet = mutable.ListBuffer.empty,
-      authQueue = Vector.empty,
-      manager = 0L,
-      assigners = mutable.ListBuffer.empty,
-      delegator = 0L,
-      registrar = 0L,
-      alwaysAccers = mutable.Map.empty
-    )
-    val context = AccumulationContext(state, 100L, 100000L, JamBytes.zeros(32))
-
-    // Create target with matching code hash and items = 2
-    val encodedServiceId = {
-      val buffer = java.nio.ByteBuffer.allocate(32).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-      buffer.putInt(100)
-      JamBytes(buffer.array())
-    }
     val targetBalance = 5000L
-    val targetInfo = createTestServiceInfo(targetBalance).copy(
-      codeHash = Hash(encodedServiceId.toArray),
-      items = 2,
-      bytesUsed = 81
-    )
-
-    // Add preimage request with 2 timeslots that IS expired
-    // minHoldSlot = max(0, 100000 - 28800) = 71200
-    // timeslots(1) = 1000 < 71200, so expired
-    val preimageHash = Array.fill[Byte](32)(0x42.toByte)
-    val key = PreimageKey(Hash(preimageHash), 0)
-    val targetService = ServiceAccount(
-      info = targetInfo,
-      storage = Map.empty,
-      preimages = Map.empty,
-      preimageRequests = Map(key -> PreimageRequest(List(500L, 1000L))),
-      lastAccumulated = 0L
-    )
-
-    context.x.accounts = context.x.accounts.updated(200L, targetService)
-
+    val context = contextWith(emptyJunior(balance = targetBalance))
     val callerBalanceBefore = context.x.accounts(100L).info.balance
 
-    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
-
-    val hashAddr = 0x10000
-    instance.writeBytes(hashAddr, preimageHash)
-
-    instance.setReg(7, 200L)
-    instance.setReg(8, hashAddr)
-
-    hostCalls.dispatch(HostCall.EJECT, instance)
-
-    ULong(instance.reg(7)) shouldBe HostCallResult.OK
+    eject(context, 200L) shouldBe HostCallResult.OK
 
     // Verify target was removed
     context.x.accounts.contains(200L) shouldBe false
 
     // Verify balance was transferred to caller
     context.x.accounts(100L).info.balance shouldBe (callerBalanceBefore + targetBalance)
+  }
+
+
+  test("EJECT gives both balances of the junior to the caller's regular balance and marks both modified") {
+    val context = contextWith(emptyJunior(balance = 5000L, supervisorBalance = 300L))
+    val callerBefore = context.x.accounts(100L).info
+
+    eject(context, 200L) shouldBe HostCallResult.OK
+
+    context.x.accounts.contains(200L) shouldBe false
+    context.x.accounts(100L).info shouldBe callerBefore.copy(balance = callerBefore.balance + 5000L + 300L)
+    context.modifiedAccounts shouldBe Set(100L, 200L)
+  }
+
+  test("EJECT removes what is left under the ejected service's state keys, and only that") {
+    val context = contextWith(emptyJunior())
+    val juniorKey = StateKey.computeStorageStateKey(200L, JamBytes(Array[Byte](1, 2, 3)))
+    val callerKey = StateKey.computeStorageStateKey(100L, JamBytes(Array[Byte](1, 2, 3)))
+    context.writeRawData(juniorKey, JamBytes(Array[Byte](7)))
+    context.writeRawData(callerKey, JamBytes(Array[Byte](8)))
+
+    eject(context, 200L) shouldBe HostCallResult.OK
+
+    context.readRawData(juniorKey) shouldBe None
+    context.readRawData(callerKey) shouldBe Some(JamBytes(Array[Byte](8)))
+  }
+
+  test("EJECT by a sibling junior, or of a supervisor by its junior, is HUH") {
+    val context = createTestContextWith(
+      300L,
+      Map(
+        100L -> createTestAccount(10000000L),
+        200L -> emptyJunior(),
+        300L -> emptyJunior()
+      ),
+      timeslot = slot
+    )
+
+    eject(context, 200L) shouldBe HostCallResult.HUH
+    context.x.accounts.contains(200L) shouldBe true
+
+    val supervisorWithNothing =
+      ServiceAccount.empty(createTestServiceInfo(5000L).copy(items = 0, bytesUsed = 0L))
+    val asJunior = createTestContextWith(
+      200L,
+      Map(100L -> supervisorWithNothing, 200L -> emptyJunior()),
+      timeslot = slot
+    )
+    eject(asJunior, 100L) shouldBe HostCallResult.HUH
+    asJunior.x.accounts.contains(100L) shouldBe true
+    asJunior.modifiedAccounts shouldBe empty
+  }
+
+  test("EJECT of a junior whose recorded supervisor is stale is HUH: the junior supervises itself") {
+    val stale = emptyJunior()
+    val context = contextWith(stale.copy(info = stale.info.copy(supervisorCreationSlot = 7L)))
+
+    eject(context, 200L) shouldBe HostCallResult.HUH
+    context.x.accounts.contains(200L) shouldBe true
+  }
+
+  test("EJECT has no self sentinel: 2^64 - 1 is a missing service, not the caller") {
+    val context = contextWith(emptyJunior())
+
+    eject(context, Self) shouldBe HostCallResult.WHO
+    eject(context, (1L << 32) + 200L) shouldBe HostCallResult.WHO
+    context.x.accounts.keySet shouldBe Set(100L, 200L)
+  }
+
+  test("EJECT reports a missing service (WHO) before any HUH") {
+    val context = contextWith(emptyJunior(supervisor = 0L))
+
+    eject(context, 999L) shouldBe HostCallResult.WHO
   }

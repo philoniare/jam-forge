@@ -1,6 +1,6 @@
 package io.forge.jam.conformance
 
-import io.forge.jam.core.{ChainConfig, JamBytes}
+import io.forge.jam.core.{ChainConfig, GpVersion, JamBytes}
 import io.forge.jam.core.codec.JamCodecs
 import io.forge.jam.core.primitives.{Hash, Timeslot}
 import io.forge.jam.core.types.block.Block
@@ -33,7 +33,7 @@ final case class Version(
 )
 
 object Version:
-  val JAM_VERSION: Version = Version(UByte(0), UByte(8), UByte(0))
+  val JAM_VERSION: Version = Version(UByte(GpVersion.Major), UByte(GpVersion.Minor), UByte(GpVersion.Patch))
   val APP_VERSION: Version = Version(UByte(0), UByte(1), UByte(2))
 
   given Codec[Version] =

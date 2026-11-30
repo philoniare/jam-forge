@@ -1,6 +1,6 @@
 package io.forge.jam.conformance
 
-import io.forge.jam.core.{ChainConfig, Hashing}
+import io.forge.jam.core.{ChainConfig, GpVersion, Hashing}
 import io.forge.jam.core.primitives.Hash
 import org.crac.{Context, Core, Resource}
 
@@ -204,7 +204,7 @@ object WarmupRunner extends Resource:
     env("JAM_TRACES_DIR")
       .map(Paths.get(_))
       .getOrElse(
-        Paths.get(baseDir, "jam-conformance", "fuzz-reports", "0.8.0", "traces")
+        Paths.get(baseDir, "jam-conformance", "fuzz-reports", GpVersion.Name, "traces")
       )
 
   override def beforeCheckpoint(context: Context[? <: Resource]): Unit =

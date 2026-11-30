@@ -617,7 +617,13 @@ object AccumulationTransition:
       if canAccumulate then i += 1
       else continue = false
 
-    val n = i + transfers.size + alwaysAccers.size
+    val batchReports = workReports.take(i)
+    val accumulating: Set[Long] =
+      batchReports.iterator.flatMap(_.results.iterator.map(_.serviceId.toLong)).toSet ++ alwaysAccers.keySet
+    val (readyTransfers, queuedTransfers) =
+      partitionTransfers(transfers, accumulating, partialState.accounts)
+
+    val n = i + readyTransfers.size + alwaysAccers.size
 
     if n == 0 then
       return OuterAccumulationResult(
@@ -631,8 +637,8 @@ object AccumulationTransition:
     // Execute parallel accumulation for this batch
     val parallelResult = executeAccumulation(
       partialState = partialState,
-      reports = workReports.take(i),
-      deferredTransfers = transfers,
+      reports = batchReports,
+      deferredTransfers = readyTransfers,
       alwaysAccers = alwaysAccers,
       timeslot = timeslot,
       entropy = entropy,
@@ -645,7 +651,7 @@ object AccumulationTransition:
 
     // Recursively process remaining reports with new deferred transfers
     val remainingReports = workReports.drop(i)
-    val newTransfers = parallelResult.deferredTransfers
+    val newTransfers = queuedTransfers ++ parallelResult.deferredTransfers
     val stateForRecursion = parallelResult.postState
 
     // Recursive call if there are new transfers or remaining reports
@@ -668,7 +674,7 @@ object AccumulationTransition:
       mergeBy(parallelResult.gasUsedMap, outerResult.gasUsedMap)(_ + _)
 
     val thisRoundTransferCounts: Map[Long, Int] =
-      transfers.groupBy(_.destination).view.mapValues(_.size).toMap
+      readyTransfers.groupBy(_.destination).view.mapValues(_.size).toMap
     val mergedTransferCounts =
       mergeBy(thisRoundTransferCounts, outerResult.transferCountMap)(_ + _)
 
@@ -708,6 +714,29 @@ object AccumulationTransition:
       costs = mergeBy(parallelResult.costs, outerResult.costs)(_ + _)
     )
 
+  private[accumulation] def partitionTransfers(
+      transfers: List[DeferredTransfer],
+      accumulating: Set[Long],
+      accounts: Map[Long, ServiceAccount]
+  ): (List[DeferredTransfer], List[DeferredTransfer]) =
+    val ready = mutable.ListBuffer.empty[DeferredTransfer]
+    val queued = mutable.ListBuffer.empty[DeferredTransfer]
+    var included = Set.empty[Long]
+    for t <- transfers do
+      val dest = t.destination
+      val exists = accounts.contains(dest)
+      val supervisorAccumulates = exists && {
+        val e = ServiceAccount.effectiveSupervisor(accounts, dest)
+        e != dest && (accumulating.contains(e) || included.contains(e))
+      }
+      val supervisesIncluded =
+        included.exists(j => j != dest && ServiceAccount.effectiveSupervisor(accounts, j) == dest)
+      if supervisorAccumulates || supervisesIncluded then queued += t
+      else
+        ready += t
+        if exists then included += dest
+    (ready.toList, queued.toList)
+
   /** Result of parallel accumulation execution.
     */
   case class AccumulationExecResult(
@@ -741,7 +770,7 @@ object AccumulationTransition:
     if servicesToAccumulate.isEmpty && deferredTransfers.isEmpty then
       return AccumulationExecResult(
         partialState,
-        Map.empty,
+        Map.empty, // Always-accumulate services only processed in first iteration
         Set.empty,
         List.empty
       )
@@ -838,29 +867,47 @@ object AccumulationTransition:
    */
   private def accumulateAll(
       sortedServices: List[Long],
-      initialState: PartialState,
       executor: AccumulationExecutor,
       storageView: Option[ServiceStorageView]
-  )(accumulateOne: (Long, Option[ServiceStorageView]) => AccumulationOneResult): List[AccumulationOneResult] =
+  )(accumulateOne: (Long, Option[ServiceStorageView]) => AccumulationOneResult)
+      : (List[AccumulationOneResult], Map[Long, Option[ServiceStorageView]]) =
     val parallel = sortedServices.lengthCompare(1) > 0 && executor.parallelServices
     val forks = sortedServices.map(s => s -> storageView.map(_.fork(shareReadCache = !parallel))).toMap
     val results =
       if !parallel then sortedServices.map(s => accumulateOne(s, forks(s)))
       else Parallel.map(sortedServices)(s => accumulateOne(s, forks(s)))
-    for
-      (s, result) <- sortedServices.zip(results)
-      parent      <- storageView
-      child       <- forks(s)
-    do parent.absorb(child, keepsWrite(s, initialState, result.postState))
-    results
+    (results, forks)
 
-  /** ∆* accounts' = (d ∪ n) ∖ m: from service `s`'s run only its own account and the
-    * accounts it created (n) or removed (m) carry over. An account it ejected and recreated under one id is in
-    * neither, so its storage writes are dropped and the prior account stays.
-    */
-  private def keepsWrite(s: Long, initialState: PartialState, postState: PartialState)(key: JamBytes): Boolean =
+  private def applySupervision(
+      sortedServices: List[Long],
+      results: List[AccumulationOneResult],
+      initialState: PartialState
+  ): List[AccumulationOneResult] =
+    val raw = sortedServices.zip(results).toMap
+    val accounts = initialState.accounts
+    results.zip(sortedServices).map { (o, s) =>
+      val discarded = o.modifiedAccounts.contains(s) && accounts.contains(s) && {
+        val e = ServiceAccount.effectiveSupervisor(accounts, s)
+        e != s && raw.get(e).exists(_.modifiedAccounts.contains(s))
+      }
+      if discarded then
+        o.copy(
+          postState = initialState,
+          modifiedAccounts = Set.empty,
+          deferredTransfers = List.empty,
+          yieldHash = None
+        )
+      else o
+    }
+
+  private def decides(s: Long, id: Long, initialState: PartialState, result: AccumulationOneResult): Boolean =
+    result.modifiedAccounts.contains(id) &&
+      (id == s || ServiceAccount.effectiveSupervisor(initialState.accounts, id) == s)
+
+  private def keepsWrite(s: Long, initialState: PartialState, result: AccumulationOneResult)(key: JamBytes): Boolean =
     StateKey.serviceIdOf(key).forall { id =>
-      id == s || initialState.accounts.contains(id) != postState.accounts.contains(id)
+      if initialState.accounts.contains(id) then decides(s, id, initialState, result)
+      else result.postState.accounts.contains(id)
     }
 
   /** Everything the per-service execution loop accumulates across one batch.
@@ -917,12 +964,19 @@ object AccumulationTransition:
         storageView = storageView
       )
 
-    val results = accumulateAll(sortedServices, initialState, executor, blockStorage)(accumulateOne)
+    val (rawResults, forks) = accumulateAll(sortedServices, executor, blockStorage)(accumulateOne)
+    val results = applySupervision(sortedServices, rawResults, initialState)
+
+    for
+      (s, result) <- sortedServices.zip(results)
+      parent      <- blockStorage
+      child       <- forks(s)
+    do parent.absorb(child, keepsWrite(s, initialState, result))
 
     for (serviceId, execResult) <- sortedServices.zip(results) do
       // Compute changes this service made
       val serviceChanges =
-        computeServiceChanges(serviceId, initialState, execResult.postState)
+        computeServiceChanges(serviceId, initialState, execResult)
 
       // Merge changes
       allAccountChanges.checkAndMerge(serviceChanges)
@@ -1061,40 +1115,30 @@ object AccumulationTransition:
   private def computeServiceChanges(
       serviceId: Long,
       initialState: PartialState,
-      postState: PartialState
+      result: AccumulationOneResult
   ): AccountChanges =
     val changes = new AccountChanges()
+    val postState = result.postState
 
     def accountChanged(init: Option[ServiceAccount], post: ServiceAccount): Boolean =
       init.isEmpty || (!(init.get eq post) && init.get != post)
 
-    // Check for changes in the service's own account
-    postState.accounts.get(serviceId).foreach { postAccount =>
-      if accountChanged(initialState.accounts.get(serviceId), postAccount) then
-        changes.accountUpdates(serviceId) = postAccount
-    }
-
-    postState.accounts match
-      case changed: LazyAccounts =>
-        for (id, postAccount) <- changed.written
-            if id != serviceId && !initialState.accounts.contains(id) do
-          changes.createdIds += id
-          if !changes.accountUpdates.contains(id) then changes.accountUpdates(id) = postAccount
-        for id <- changed.removedIds do
-          if initialState.accounts.contains(id) then changes.removedAccounts += id
-      case all =>
-        for (id, postAccount) <- all
-            if id != serviceId && !initialState.accounts.contains(id) do
-          changes.createdIds += id
+    for id <- result.modifiedAccounts
+        if initialState.accounts.contains(id) && decides(serviceId, id, initialState, result) do
+      postState.accounts.get(id) match
+        case Some(postAccount) =>
           if accountChanged(initialState.accounts.get(id), postAccount) then
-            if !changes.accountUpdates.contains(id) then
-              changes.accountUpdates(id) = postAccount
+            changes.accountUpdates(id) = postAccount
+        case None => changes.removedAccounts += id
 
-        // Check for removed accounts (accounts that existed in initial but not in post)
-        for (id, _) <- initialState.accounts do
-          if !all.contains(id) then changes.removedAccounts += id
+    val written: Iterator[(Long, ServiceAccount)] = postState.accounts match
+      case changed: LazyAccounts => changed.written
+      case all                   => all.iterator
+    for (id, postAccount) <- written if !initialState.accounts.contains(id) do
+      changes.createdIds += id
+      changes.accountUpdates(id) = postAccount
 
-    val keep = keepsWrite(serviceId, initialState, postState)
+    val keep = keepsWrite(serviceId, initialState, result)
     for (key, value) <- postState.rawServiceDataByStateKey if keep(key) do
       val initValue = initialState.rawServiceDataByStateKey.get(key)
       if initValue.isEmpty || initValue.get != value then

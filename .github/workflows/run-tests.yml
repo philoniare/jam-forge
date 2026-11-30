@@ -185,10 +185,14 @@ jobs:
 
             -   name: Report corpus availability
                 run: |
-                    if [ -d jam-conformance/fuzz-reports/0.8.0/traces ]; then
-                        echo "Conformance corpus present: $(ls jam-conformance/fuzz-reports/0.8.0/traces | wc -l) trace dirs"
+                    # Keep in step with GpVersion.scala.
+                    corpus=jam-conformance/fuzz-reports/0.8.1/traces
+                    if [ -d "$corpus" ]; then
+                        echo "Conformance corpus present: $(ls "$corpus" | wc -l) trace dirs"
+                    elif [ -d jam-conformance/fuzz-reports ]; then
+                        echo "jam-conformance has no corpus for this GP version yet: $corpus is missing; its tests are canceled."
                     else
-                        echo "Conformance corpus NOT fetched: jam-conformance/fuzz-reports/0.8.0/traces is missing; the run below fails."
+                        echo "Conformance corpus NOT fetched: $corpus is missing; the run below fails."
                     fi
 
             -   name: Run full conformance corpus (no coverage)

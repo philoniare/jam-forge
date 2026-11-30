@@ -8,7 +8,7 @@ import io.forge.jam.protocol.state.*
 import spire.math.ULong
 
 /**
- * Tests for PROVIDE (26) host call.
+ * Tests for PROVIDE (28) host call.
  * Provides preimage for another service.
  */
 class ProvideHostCallSpec extends HostCallTestBase:
@@ -288,9 +288,28 @@ class ProvideHostCallSpec extends HostCallTestBase:
     pm.isReadable(UInt(0x10005), -1)._1 shouldBe true
   }
 
-  test("PROVIDE: PANICs (not NegativeArraySizeException) for every z that narrows to a negative Int") {
+  test("PROVIDE with z = 2^32-2 or 2^32-1 (outside N_P) is HUH") {
     val targetId = 200L
-    for z <- Seq(0x80000000L, 0xc0000000L, 0xfffffffeL, 0xffffffffL) do
+    for z <- Seq(0xfffffffeL, 0xffffffffL) do
+      val context = createTestContext()
+      context.x.accounts = context.x.accounts.updated(targetId, createTestAccount(1000L))
+      val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
+      val instance = new PageMapLikeInstance
+
+      instance.setReg(7, targetId)
+      instance.setReg(8, 0x10000)
+      instance.setReg(9, z)
+
+      withClue(s"z=0x${z.toHexString}: ") {
+        hostCalls.dispatch(HostCall.PROVIDE, instance)
+        ULong(instance.reg(7)) shouldBe HostCallResult.HUH
+        context.provisions shouldBe empty
+      }
+  }
+
+  test("PROVIDE: PANICs (not NegativeArraySizeException) for every z in N_P that narrows to a negative Int") {
+    val targetId = 200L
+    for z <- Seq(0x80000000L, 0xc0000000L, 0xfffffffdL) do
       val context = createTestContext()
       context.x.accounts = context.x.accounts.updated(targetId, createTestAccount(1000L))
       val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
@@ -342,10 +361,11 @@ class ProvideHostCallSpec extends HostCallTestBase:
 
       instance.writeBytes(0x10000, Array.fill[Byte](8)(1))
       instance.writeBytes(0x20000, Array.fill[Byte](8)(2))
-      instance.setReg(7, 0x10000) // key addr
-      instance.setReg(8, keyLen)
-      instance.setReg(9, 0x20000) // value addr
-      instance.setReg(10, valueLen)
+      instance.setReg(7, -1L)
+      instance.setReg(8, 0x10000) // key addr
+      instance.setReg(9, keyLen)
+      instance.setReg(10, 0x20000) // value addr
+      instance.setReg(11, valueLen)
 
       withClue(s"keyLen=0x${keyLen.toHexString} valueLen=0x${valueLen.toHexString}: ") {
         val ex = intercept[io.forge.jam.protocol.HostCallPanic] {

@@ -90,3 +90,12 @@ class DecoderWideSpec extends AnyFunSuite:
     val (insn, skip) = InstructionDecoder.decode(code, mask(code.length, 0, 1), 0)
     assert(skip == 1)
     assert(insn == Instruction.MoveReg(1, 2))
+
+  test("GP #554: the third register of a three-register instruction is min(12, byte mod 16)"):
+    def third(byte: Int): Instruction = decodeOne(b(200, 0x21, byte))._1
+    assert(third(0x03) == Instruction.Add64(3, 1, 2))
+    // The high nibble is masked off, not clamped: 0x13 names register 3, not 12.
+    assert(third(0x13) == Instruction.Add64(3, 1, 2))
+    assert(third(0xF3) == Instruction.Add64(3, 1, 2))
+    assert(third(0x0D) == Instruction.Add64(12, 1, 2))
+    assert(third(0xFF) == Instruction.Add64(12, 1, 2))

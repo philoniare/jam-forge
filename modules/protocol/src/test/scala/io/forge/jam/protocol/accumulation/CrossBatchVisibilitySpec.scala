@@ -32,6 +32,7 @@ class CrossBatchVisibilitySpec extends AnyFunSuite with Matchers:
   private val C = 20L // runs in batch 1 next to B
   private val D = 30L // second transfer destination, so batch 2 has two services
   private val N = 40L // created during a run
+  private val J = 50L
 
   /** One service's run: sees the operands, may call host calls, returns its deferred transfers. */
   private type Script = Calls => List[DeferredTransfer]
@@ -49,10 +50,17 @@ class CrossBatchVisibilitySpec extends AnyFunSuite with Matchers:
       hostCalls.dispatch(id, vm)
       ULong(vm.reg(7))
 
-    def write(sKey: JamBytes, value: JamBytes): ULong =
+    def write(sKey: JamBytes, value: JamBytes, target: Long = -1L): ULong =
       vm.writeBytes(in1, sKey.toArray)
       vm.writeBytes(in2, value.toArray)
-      call(HostCall.WRITE, 7 -> in1.toLong, 8 -> sKey.length.toLong, 9 -> in2.toLong, 10 -> value.length.toLong)
+      call(
+        HostCall.WRITE,
+        7 -> target,
+        8 -> in1.toLong,
+        9 -> sKey.length.toLong,
+        10 -> in2.toLong,
+        11 -> value.length.toLong
+      )
 
     def read(service: Long, sKey: JamBytes): Option[JamBytes] =
       vm.writeBytes(in1, sKey.toArray)
@@ -67,7 +75,7 @@ class CrossBatchVisibilitySpec extends AnyFunSuite with Matchers:
 
     def forget(hash: JamBytes, length: Long): ULong =
       vm.writeBytes(in1, hash.toArray)
-      call(HostCall.FORGET, 7 -> in1.toLong, 8 -> length)
+      call(HostCall.FORGET, 7 -> -1L, 8 -> in1.toLong, 9 -> length)
 
     def provide(service: Long, blob: JamBytes): ULong =
       vm.writeBytes(in1, blob.toArray)
@@ -95,7 +103,14 @@ class CrossBatchVisibilitySpec extends AnyFunSuite with Matchers:
         storageView = storageView
       )
       val transfers = scripts.get(serviceId).map(_(new Calls(ctx, operands))).getOrElse(Nil)
-      AccumulationOneResult(ctx.collapse(ExitReason.HALT), transfers, None, 1L, ctx.getProvisions(ExitReason.HALT))
+      AccumulationOneResult(
+        ctx.collapse(ExitReason.HALT),
+        transfers,
+        None,
+        1L,
+        ctx.getProvisions(ExitReason.HALT),
+        modifiedAccounts = ctx.getModifiedAccounts(ExitReason.HALT)
+      )
 
   private def bytes(xs: Int*): JamBytes = JamBytes(xs.map(_.toByte).toArray)
 
@@ -116,19 +131,27 @@ class CrossBatchVisibilitySpec extends AnyFunSuite with Matchers:
       )
     )
 
+  private def juniorOfB: ServiceAccount =
+    val a = account(J)
+    a.copy(info = a.info.copy(supervisor = B, supervisorCreationSlot = 0L))
+
   private def transferTo(dest: Long): DeferredTransfer =
     DeferredTransfer(source = B, destination = dest, amount = 0L, memo = JamBytes.zeros(128), gasLimit = 1000L)
 
   private final case class Run(result: AccumulationTransition.OuterAccumulationResult, view: ServiceStorageView)
 
-  /** accseq with B and C always-accumulating in batch 1 over a trie holding `preBlock`. */
-  private def run(parallel: Boolean, preBlock: Seq[(JamBytes, JamBytes)], scripts: Map[Long, Script]): Run =
+  private def run(
+      parallel: Boolean,
+      preBlock: Seq[(JamBytes, JamBytes)],
+      scripts: Map[Long, Script],
+      always: Seq[Long] = Seq(B, C)
+  ): Run =
     val trie = StateTrie.empty(new InMemoryTrieBackend())
     if preBlock.nonEmpty then trie.update(preBlock.map((k, v) => (k, Some(v))))
     val view = new ServiceStorageView(trie)
     val executor = new ScriptedExecutor(parallel, scripts)
     val state = PartialState(
-      accounts = Seq(A, B, C, D).map(id => id -> account(id)).toMap,
+      accounts = Seq(A, B, C, D).map(id => id -> account(id)).toMap + (J -> juniorOfB),
       stagingSet = mutable.ListBuffer.empty,
       authQueue = Vector.empty,
       manager = 0L,
@@ -141,7 +164,7 @@ class CrossBatchVisibilitySpec extends AnyFunSuite with Matchers:
       partialState = state,
       transfers = Nil,
       workReports = Nil,
-      alwaysAccers = Map(B -> 10_000L, C -> 10_000L),
+      alwaysAccers = always.map(_ -> 10_000L).toMap,
       gasLimit = 1_000_000L,
       timeslot = slot,
       entropy = JamBytes.zeros(32),
@@ -235,6 +258,7 @@ class CrossBatchVisibilitySpec extends AnyFunSuite with Matchers:
       val scripts: Map[Long, Script] = Map(
         B -> { c =>
           c.ctx.writeRawData(infoKeyOfB, StateKey.encodePreimageInfoValue(Nil)) // as solicit stores it
+          c.ctx.markModified(B)
           List(transferTo(A))
         },
         A -> { c => c.provide(B, blob) shouldBe HostCallResult.OK; Nil }
@@ -256,20 +280,119 @@ class CrossBatchVisibilitySpec extends AnyFunSuite with Matchers:
       e.getMessage should include("block invalid")
     }
 
-    test(s"a service's writes to an account it ejects and recreates are dropped ($path, accounts' = (d ∪ n) ∖ m)") {
+    test(s"a service's changes to an account it does not supervise are dropped ($path, accounts' = m ∪ n)") {
       val dKey = StateKey.computeStorageStateKey(D, sKey)
       val scripts: Map[Long, Script] = Map(
         B -> { c =>
           val prior = c.ctx.x.accounts(D)
           c.ctx.x.accounts = c.ctx.x.accounts.removed(D)
           c.ctx.deleteRawData(dKey)
-          c.ctx.x.accounts = c.ctx.x.accounts.updated(D, prior)
+          c.ctx.x.accounts = c.ctx.x.accounts.updated(D, prior.copy(info = prior.info.copy(balance = 7L)))
           c.ctx.writeRawData(dKey, bytes(2))
+          c.ctx.markModified(D)
           Nil
         }
       )
       val r = run(parallel, Seq(dKey -> bytes(1)), scripts)
       r.view.getByStateKey(dKey) shouldBe Some(bytes(1))
+      r.result.postState.accounts(D) shouldBe account(D)
+    }
+
+    test(s"a supervisor's eject and re-creation of its junior under one id holds, with its writes ($path)") {
+      val jKey = StateKey.computeStorageStateKey(J, sKey)
+      val scripts: Map[Long, Script] = Map(
+        B -> { c =>
+          val prior = c.ctx.x.accounts(J)
+          c.ctx.x.accounts = c.ctx.x.accounts.removed(J)
+          c.ctx.deleteRawData(jKey)
+          c.ctx.x.accounts = c.ctx.x.accounts.updated(J, prior.copy(info = prior.info.copy(balance = 7L)))
+          c.ctx.writeRawData(jKey, bytes(2))
+          c.ctx.markModified(J)
+          Nil
+        }
+      )
+      val r = run(parallel, Seq(jKey -> bytes(1)), scripts)
+      r.view.getByStateKey(jKey) shouldBe Some(bytes(2))
+      r.result.postState.accounts(J).info.balance shouldBe 7L
+    }
+
+    test(s"a supervisor's eject of its junior removes the account and what is under its keys ($path)") {
+      val jKey = StateKey.computeStorageStateKey(J, sKey)
+      val scripts: Map[Long, Script] = Map(
+        B -> { c =>
+          c.ctx.x.accounts = c.ctx.x.accounts.removed(J)
+          c.ctx.deleteRawData(jKey)
+          c.ctx.markModified(J, B)
+          Nil
+        }
+      )
+      val r = run(parallel, Seq(jKey -> bytes(1)), scripts)
+      r.view.getByStateKey(jKey) shouldBe None
+      r.result.postState.accounts.contains(J) shouldBe false
+    }
+
+    test(s"a supervisor's write to its junior carries over and is read by a service of batch 2 ($path)") {
+      val seen = TrieMap.empty[Long, Option[JamBytes]]
+      val wrote = TrieMap.empty[Long, ULong]
+      val jKey = StateKey.computeStorageStateKey(J, sKey)
+      val scripts: Map[Long, Script] = Map(
+        B -> { c => wrote(B) = c.write(sKey, batch1Value, target = J); List(transferTo(A)) },
+        C -> { c => wrote(C) = c.write(sKey, bytes(9), target = J); Nil },
+        A -> { c => seen(A) = c.read(J, sKey); Nil }
+      )
+      val r = run(parallel, Seq(jKey -> preBlockValue), scripts)
+      wrote(B) shouldBe ULong(preBlockValue.length.toLong)
+      wrote(C) shouldBe HostCallResult.HUH
+      r.view.getByStateKey(jKey) shouldBe Some(batch1Value)
+      r.result.postState.accounts(J).storage.get(sKey) shouldBe Some(batch1Value)
+      seen(A) shouldBe Some(batch1Value)
+    }
+
+    test(s"a junior's run is discarded when its supervisor modified it in the same batch ($path)") {
+      val seen = TrieMap.empty[Long, Option[JamBytes]]
+      val own = bytes(0x6f, 0x77, 0x6e)
+      val jKey = StateKey.computeStorageStateKey(J, sKey)
+      val jOwnKey = StateKey.computeStorageStateKey(J, own)
+      val scripts: Map[Long, Script] = Map(
+        B -> { c => c.write(sKey, bytes(2), target = J); Nil },
+        J -> { c => c.write(sKey, bytes(4)); c.write(own, bytes(3)); List(transferTo(A)) },
+        A -> { c => seen(A) = c.read(J, own); Nil }
+      )
+      val r = run(parallel, Seq(jKey -> bytes(1)), scripts, always = Seq(B, J))
+      r.view.getByStateKey(jKey) shouldBe Some(bytes(2))
+      r.view.getByStateKey(jOwnKey) shouldBe None
+      r.result.postState.accounts(J).storage shouldBe Map(sKey -> bytes(2))
+      seen.contains(A) shouldBe false
+      r.result.transferCountMap.get(A) shouldBe None
+      r.result.gasUsedMap.get(J) shouldBe Some(1L)
+    }
+
+    test(s"a junior's run holds when its supervisor accumulates without modifying it ($path)") {
+      val seen = TrieMap.empty[Long, Option[JamBytes]]
+      val jKey = StateKey.computeStorageStateKey(J, sKey)
+      val scripts: Map[Long, Script] = Map(
+        B -> { c => c.write(sKey, bytes(2)); Nil },
+        J -> { c => c.write(sKey, bytes(4)); List(transferTo(A)) },
+        A -> { c => seen(A) = c.read(J, sKey); Nil }
+      )
+      val r = run(parallel, Seq(jKey -> bytes(1)), scripts, always = Seq(B, J))
+      r.view.getByStateKey(jKey) shouldBe Some(bytes(4))
+      r.view.getByStateKey(storageKeyOfB) shouldBe Some(bytes(2))
+      seen(A) shouldBe Some(bytes(4))
+    }
+
+    test(s"a transfer to a junior waits a round while its supervisor accumulates a transfer ($path)") {
+      val seen = TrieMap.empty[Long, Option[JamBytes]]
+      val scripts: Map[Long, Script] = Map(
+        C -> { _ => List(transferTo(B), transferTo(J), transferTo(D)) },
+        B -> { c => c.write(sKey, batch1Value); Nil },
+        J -> { c => seen(J) = c.read(B, sKey); Nil },
+        D -> { c => seen(D) = c.read(B, sKey); Nil }
+      )
+      val r = run(parallel, Seq(storageKeyOfB -> preBlockValue), scripts, always = Seq(C))
+      seen(D) shouldBe Some(preBlockValue)
+      seen(J) shouldBe Some(batch1Value)
+      r.result.transferCountMap shouldBe Map(B -> 1, J -> 1, D -> 1)
     }
 
   test("GP: the parallel and sequential accpar paths produce the same posterior (eq. 12.18)") {

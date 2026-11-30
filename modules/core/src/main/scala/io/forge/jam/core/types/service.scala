@@ -24,18 +24,24 @@ object service:
     items: Int,
     creationSlot: Long = 0,
     lastAccumulationSlot: Long = 0,
-    parentService: Long = 0
+    parentService: Long = 0,
+    supervisor: Long = 0,
+    supervisorCreationSlot: Long = 0,
+    supervisorBalance: Long = 0
   )
 
   object ServiceInfo:
-    val Size: Int = 89
+    val Size: Int = 105
 
     /** Service account info as stored in state (GP 0.8.0 appendix D, C(255, s)). */
     given Codec[ServiceInfo] = Codec.of(
       (w, si) =>
         w.u8(si.version)
         w.bytes(si.codeHash.toArrayUnsafe)
+        w.u32(si.supervisor)
+        w.u32(si.supervisorCreationSlot)
         w.u64(si.balance)
+        w.u64(si.supervisorBalance)
         w.u64(si.minItemGas)
         w.u64(si.minMemoGas)
         w.u64(si.bytesUsed)
@@ -47,10 +53,17 @@ object service:
       r =>
         val version = r.u8()
         val codeHash = Hash.wrap(r.bytes(Hash.Size))
+        val supervisor = r.u32()
+        val supervisorCreationSlot = r.u32()
+        val balance = r.u64()
+        val supervisorBalance = r.u64()
         ServiceInfo(
           version = version,
           codeHash = codeHash,
-          balance = r.u64(),
+          balance = balance,
+          supervisor = supervisor,
+          supervisorCreationSlot = supervisorCreationSlot,
+          supervisorBalance = supervisorBalance,
           minItemGas = r.u64(),
           minMemoGas = r.u64(),
           bytesUsed = r.u64(),
@@ -77,6 +90,9 @@ object service:
           creationSlot <- cursor.getOrElse[Long]("creation_slot")(0)
           lastAccumulationSlot <- cursor.getOrElse[Long]("last_accumulation_slot")(0)
           parentService <- cursor.getOrElse[Long]("parent_service")(0)
+          supervisor <- cursor.getOrElse[Long]("supervisor")(0)
+          supervisorCreationSlot <- cursor.getOrElse[Long]("supervisor_creation_slot")(0)
+          supervisorBalance <- cursor.getOrElse[Long]("supervisor_balance")(0)
         yield ServiceInfo(
           version,
           codeHash,
@@ -88,7 +104,10 @@ object service:
           items,
           creationSlot,
           lastAccumulationSlot,
-          parentService
+          parentService,
+          supervisor,
+          supervisorCreationSlot,
+          supervisorBalance
         )
       }
 

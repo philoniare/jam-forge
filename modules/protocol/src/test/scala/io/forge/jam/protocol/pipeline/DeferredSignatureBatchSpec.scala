@@ -65,7 +65,7 @@ class DeferredSignatureBatchSpec extends AnyFunSuite with Matchers:
     val extrinsic = change(fixture.block.extrinsic)
     val header = fixture.block.header.copy(extrinsicHash = ExtrinsicHashing.computeExtrinsicHash(extrinsic, config))
     val unsigned = Header.headerCodec(config.epochLength).encode(header.copy(seal = JamBytes.zeros(96))).dropRight(96)
-    val seal = BandersnatchWrapper.ietfVrfSign(fixture.secret, fixture.sealInput, unsigned)
+    val seal = BandersnatchWrapper.thinVrfSign(fixture.secret, fixture.sealInput, unsigned)
     Block(header.copy(seal = JamBytes(seal)), extrinsic)
 
   private def badSeal(block: Block): Block =

@@ -12,7 +12,7 @@ class KeyCommandsSpec extends AnyFunSuite with Matchers with NodeFixture:
   private val knownSeed = JamBytes.fromHexUnsafe("a1af1d61c53e246a917830a94f46ddc55a753a633175baad212fb38a56d1931f").toArray
   private val knownKeys = List(
     "Peer ID: escwcf65sw3wjyfdjy6xsngu6bg5qzdnincbu4ddzbdwara66tmib",
-    "Bandersnatch key: 97b6ce46667a97b3a414f4fbbb8be5174002e757188f30ca109e20a81676df94"
+    "Bandersnatch key: 9609bc38bd24322c7f13e48b69fa0d68634ed0b31315041804fd91dbbc7ebb4f"
   )
 
   test("a known seed gives its known keys") {

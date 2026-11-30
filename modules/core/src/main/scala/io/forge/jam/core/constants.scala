@@ -71,11 +71,13 @@ object constants:
   /** Cmaxpackageimports: maximum imported segments per work package. */
   val Cmaxpackageimports: Int = 3072
 
+  /** N_P = N_{2^32-2}: lengths under which a preimage may be solicited.
+    * Exclusive bound, so 2^32-2 itself is rejected.
+    */
+  val PreimageLenBound: Long = (1L << 32) - 2
+
   /** Cmaxpackageexports: maximum exported segments per work package. */
   val Cmaxpackageexports: Int = 3072
-
-  /** Cpackageauthgas: gas allotted to a work package's is-authorized call. */
-  val Cpackageauthgas: Long = 50_000_000L
 
   /** Cmaxpackagexts = T: maximum extrinsics per work package. */
   val Cmaxpackagexts: Int = 128
@@ -95,8 +97,8 @@ object constants:
    */
   val Cmaxreportvarsize: Int = 48 * 1024
 
-  /** Cmaxauthcodesize: maximum size in bytes of an authorizer code blob. */
-  val Cmaxauthcodesize: Int = 64_000
+  /** Cmaxauthcodesize: maximum size in bytes of an authorizer code blob, 192 KiB (GP #557). */
+  val Cmaxauthcodesize: Int = 196_608
 
   /** Cmemosize: fixed size in bytes of a deferred-transfer memo. */
   val Cmemosize: Int = 128

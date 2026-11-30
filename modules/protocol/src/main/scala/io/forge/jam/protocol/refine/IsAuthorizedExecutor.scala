@@ -121,7 +121,8 @@ class IsAuthorizedExecutor(val config: ChainConfig):
       case Some(known) =>
         if !accounts.preimageAvailable(hostService, lookupAnchorTimeslot, workPackage.authCodeHash, known.sourceSize) then
           return IsAuthorizedResult(ExecutionResult.BadCode, 0L)
-        if known.codeLength > constants.Cmaxauthcodesize then
+        // GP #582: the size limit applies to the whole blob, metadata included.
+        if known.sourceSize > constants.Cmaxauthcodesize then
           return IsAuthorizedResult(ExecutionResult.CodeTooLarge, 0L)
         known.module
       case None =>
@@ -131,13 +132,13 @@ class IsAuthorizedExecutor(val config: ChainConfig):
             return IsAuthorizedResult(ExecutionResult.BadCode, 0L)
           case Some(bytes) => bytes
 
+        if preimage.length > constants.Cmaxauthcodesize then
+          return IsAuthorizedResult(ExecutionResult.CodeTooLarge, 0L)
+
         val code = ServiceCode.extractCodeBlob(preimage) match
           case Some(bytes) if bytes.nonEmpty => bytes
           case _ =>
-            return IsAuthorizedResult(ExecutionResult.BadCode, 0L)
-
-        if code.length > constants.Cmaxauthcodesize then
-          return IsAuthorizedResult(ExecutionResult.CodeTooLarge, 0L)
+            return IsAuthorizedResult(ExecutionResult.Panic, 0L)
 
         val built = storedHash match
           case Some(h) => ServiceCode.module(codeKey, code, h, preimage.length.toLong)
@@ -157,7 +158,7 @@ class IsAuthorizedExecutor(val config: ChainConfig):
     probe.meter = hostCalls
     val (exit, gasUsed, output) =
       PvmRunner.run(
-        module, args, constants.Cpackageauthgas, entryPc = 0, hostCalls, executionMode,
+        module, args, config.packageAuthGas, entryPc = 0, hostCalls, executionMode,
         memoryBudget = io.forge.jam.pvm.memory.InstanceMemoryBudget.inCore,
         abstainOnInternalError = true
       )

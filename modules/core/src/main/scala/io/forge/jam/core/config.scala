@@ -44,6 +44,8 @@ final case class ChainConfig(
   ecPieceSize: Int = 684,
   /** Maximum accumulation gas per work report */
   reportAccGas: Long = 10_000_000L,
+  /** Cpackageauthgas: gas allotted to a work package's is-authorized call. */
+  packageAuthGas: Long = 50_000_000L,
   /** Ticket cutoff phase within epoch (tickets rejected when phase >= ticketCutoff) */
   ticketCutoff: Int = 10,
   /** Maximum block history for accumulation */
@@ -72,6 +74,10 @@ final case class ChainConfig(
     z >= 6 && z % 3 == 0 && z <= 3 * coresCount
 
 object ChainConfig:
+  val ReferenceMhz: Long = 4_700L
+
+  def gasFromMs(ms: Long): Long = ms * ReferenceMhz * 1_000L
+
   def ecPieceSizeFor(validatorCount: Int, segmentSize: Int = 4104): Int =
     val bound = validatorCount / 3 + 2 // d ranges over N_bound = {0 .. bound-1}
     var d = bound - 1
@@ -119,9 +125,10 @@ object ChainConfig:
     maxTicketsPerExtrinsic = 16,
     rotationPeriod = 10,
     numEcPiecesPerSegment = 6,
-    maxBlockGas = 3_500_000_000L,
-    maxRefineGas = 5_000_000_000L,
-    reportAccGas = 10_000_000L,
+    maxBlockGas = gasFromMs(3_500),
+    maxRefineGas = gasFromMs(5_000),
+    reportAccGas = gasFromMs(10),
+    packageAuthGas = gasFromMs(50),
     ticketCutoff = 500,
     maxBlockHistory = 8,
     authQueueSize = 80,
@@ -146,8 +153,8 @@ object ChainConfig:
     contestDuration = 50,
     maxTicketsPerExtrinsic = 4,
     rotationPeriod = 5,
-    maxBlockGas = 875_000_000L,
-    maxRefineGas = 1_250_000_000L,
+    maxBlockGas = gasFromMs(875),
+    maxRefineGas = gasFromMs(1_250),
     maxLookupAnchorAge = 600L,
     ticketCutoff = 50,
     ecPieceSize = ecPieceSizeFor(255),

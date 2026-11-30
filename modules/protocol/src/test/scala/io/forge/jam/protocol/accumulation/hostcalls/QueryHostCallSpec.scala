@@ -2,16 +2,13 @@ package io.forge.jam.protocol.accumulation.hostcalls
 
 import io.forge.jam.core.JamBytes
 import io.forge.jam.core.primitives.Hash
-import io.forge.jam.protocol.HostCallPanic
 import io.forge.jam.protocol.accumulation._
 import io.forge.jam.protocol.pvmhost.*
 import io.forge.jam.protocol.state.*
 import spire.math.ULong
 
-import scala.collection.mutable
-
 /**
- * Tests for QUERY (22) host call.
+ * Tests for QUERY (24) host call.
  * Queries preimage request status.
  */
 class QueryHostCallSpec extends HostCallTestBase:
@@ -25,8 +22,9 @@ class QueryHostCallSpec extends HostCallTestBase:
     val hashAddr = 0x10000
     instance.writeBytes(hashAddr, hash)
 
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 100)
+    instance.setReg(7, Self)
+    instance.setReg(8, hashAddr)
+    instance.setReg(9, 100)
 
     hostCalls.dispatch(HostCall.QUERY, instance)
 
@@ -52,8 +50,9 @@ class QueryHostCallSpec extends HostCallTestBase:
     val hashAddr = 0x10000
     instance.writeBytes(hashAddr, hash)
 
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 100)
+    instance.setReg(7, Self)
+    instance.setReg(8, hashAddr)
+    instance.setReg(9, 100)
 
     hostCalls.dispatch(HostCall.QUERY, instance)
 
@@ -64,17 +63,7 @@ class QueryHostCallSpec extends HostCallTestBase:
 
   test("QUERY: returns WHO when current service account not found") {
     // Create context where serviceIndex doesn't exist in accounts
-    val state = PartialState(
-      accounts = Map.empty, // No accounts!
-      stagingSet = mutable.ListBuffer.empty,
-      authQueue = Vector.empty,
-      manager = 0L,
-      assigners = mutable.ListBuffer.empty,
-      delegator = 0L,
-      registrar = 0L,
-      alwaysAccers = mutable.Map.empty
-    )
-    val context = AccumulationContext(state, 100L, 1000L, JamBytes.zeros(32))
+    val context = createTestContextWith(100L, Map.empty) // No accounts!
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
 
@@ -82,8 +71,9 @@ class QueryHostCallSpec extends HostCallTestBase:
     val hashAddr = 0x10000
     instance.writeBytes(hashAddr, hash)
 
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 100)
+    instance.setReg(7, Self)
+    instance.setReg(8, hashAddr)
+    instance.setReg(9, 100)
 
     hostCalls.dispatch(HostCall.QUERY, instance)
 
@@ -98,8 +88,9 @@ class QueryHostCallSpec extends HostCallTestBase:
     // No hash written at hashAddr, and hashAddr itself is out of the mapped
     // memory range -- if the HUH-z guard did not run FIRST, this would panic.
     val hashAddr = 0x7fffffff
-    instance.setReg(7, hashAddr)
-    instance.setReg(8, 0x100000000L) // z = 2^32, not in bloblength
+    instance.setReg(7, Self)
+    instance.setReg(8, hashAddr)
+    instance.setReg(9, 0x100000000L) // z = 2^32, not in bloblength
 
     noException should be thrownBy hostCalls.dispatch(HostCall.QUERY, instance)
 
@@ -125,34 +116,107 @@ class QueryHostCallSpec extends HostCallTestBase:
     instance.writeBytes(valueAddr, storedValue)
 
     // 1. WRITE k -> storedValue
-    instance.setReg(7, keyAddr)
-    instance.setReg(8, k.length)
-    instance.setReg(9, valueAddr)
-    instance.setReg(10, storedValue.length)
+    instance.setReg(7, Self)
+    instance.setReg(8, keyAddr)
+    instance.setReg(9, k.length)
+    instance.setReg(10, valueAddr)
+    instance.setReg(11, storedValue.length)
     hostCalls.dispatch(HostCall.WRITE, instance)
     ULong(instance.reg(7)) shouldBe HostCallResult.NONE
 
     // 2. QUERY the same bytes with the aliasing z
-    instance.setReg(7, keyAddr)
-    instance.setReg(8, 0xffffffffL)
+    instance.setReg(7, Self)
+    instance.setReg(8, keyAddr)
+    instance.setReg(9, 0xffffffffL)
 
-    val ex = intercept[HostCallPanic] {
-      hostCalls.dispatch(HostCall.QUERY, instance)
-    }
-    ex.getMessage should include("PANIC")
+    // z = 2^32-1 is outside N_P, so QUERY is HUH and never decodes the guest-written value.
+    noException should be thrownBy hostCalls.dispatch(HostCall.QUERY, instance)
+    ULong(instance.reg(7)) shouldBe HostCallResult.HUH
 
-  test("QUERY: PANICs (not IllegalStateException) on a guest-written info value with count > 3") {
+  test("QUERY with the aliasing z = 2^32-1 is HUH, not a decode of a value with count > 3") {
     // 0x10 -> compact integer 16, which fails the `count > 3` well-formedness check.
     writeThenQueryWithAliasedZ(Array[Byte](0x10))
   }
 
-  test("QUERY: PANICs on a guest-written info value whose length contradicts its count") {
+  test("QUERY with the aliasing z = 2^32-1 is HUH, not a decode of a value whose length contradicts its count") {
     // count = 2 demands 1 + 8 bytes; only 2 are present.
     writeThenQueryWithAliasedZ(Array[Byte](0x02, 0x00))
   }
 
-  test("QUERY: PANICs on a guest-written info value with a truncated compact prefix") {
+  test("QUERY with the aliasing z = 2^32-1 is HUH, not a decode of a truncated compact prefix") {
     // Multi-byte compact prefix with no continuation bytes: drives the decoder
     // off the end of the value rather than tripping either explicit check.
     writeThenQueryWithAliasedZ(Array[Byte](0x80.toByte))
+  }
+
+
+  private val queriedHash = Array.fill[Byte](32)(0x42.toByte)
+
+  private def query(hostCalls: AccumulationHostCalls, service: Long): (ULong, ULong) =
+    val instance = createMockInstance()
+    instance.writeBytes(0x10000, queriedHash)
+    instance.setReg(7, service)
+    instance.setReg(8, 0x10000)
+    instance.setReg(9, 100)
+    hostCalls.dispatch(HostCall.QUERY, instance)
+    (ULong(instance.reg(7)), ULong(instance.reg(8)))
+
+  private def withRequest(context: AccumulationContext, service: Long, slots: List[Long]): Unit =
+    val account = context.x.accounts(service)
+    context.x.accounts = context.x.accounts.updated(
+      service,
+      account.copy(preimageRequests =
+        account.preimageRequests.updated(PreimageKey(Hash(queriedHash), 100), PreimageRequest(slots))
+      )
+    )
+
+  test("QUERY reads the request of the service in r7, supervised or not, and modifies nothing") {
+    val context = createSupervisorContext()
+    withRequest(context, 100L, List(11L))
+    withRequest(context, 200L, List(21L, 22L))
+    withRequest(context, 300L, List(31L, 32L, 33L))
+    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
+
+    query(hostCalls, Self) shouldBe ((ULong(1L + (11L << 32)), ULong(0L)))
+    query(hostCalls, 100L) shouldBe ((ULong(1L + (11L << 32)), ULong(0L)))
+    query(hostCalls, 200L) shouldBe ((ULong(2L + (21L << 32)), ULong(22L)))
+    query(hostCalls, 300L) shouldBe ((ULong(3L + (31L << 32)), ULong(32L + (33L << 32))))
+    context.modifiedAccounts shouldBe empty
+  }
+
+  test("QUERY falls back to the raw state of the queried service, not of the caller") {
+    val context = createSupervisorContext()
+    context.writeRawData(
+      StateKey.computePreimageInfoStateKey(200L, 100L, JamBytes(queriedHash)),
+      StateKey.encodePreimageInfoValue(List(7L))
+    )
+    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
+
+    query(hostCalls, 200L) shouldBe ((ULong(1L + (7L << 32)), ULong(0L)))
+    query(hostCalls, Self) shouldBe ((HostCallResult.NONE, ULong(0L)))
+  }
+
+  test("QUERY of a missing service is WHO") {
+    val context = createSupervisorContext()
+    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
+
+    query(hostCalls, 999L)._1 shouldBe HostCallResult.WHO
+  }
+
+  test("QUERY checks z, then the hash, then the service (HUH, panic, WHO)") {
+    val context = createSupervisorContext()
+    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
+
+    val badZ = createMockInstance()
+    badZ.setReg(7, 999L)
+    badZ.setReg(8, UnmappedAddr)
+    badZ.setReg(9, 0x100000000L)
+    hostCalls.dispatch(HostCall.QUERY, badZ)
+    ULong(badZ.reg(7)) shouldBe HostCallResult.HUH
+
+    val badHash = createMockInstance()
+    badHash.setReg(7, 999L)
+    badHash.setReg(8, UnmappedAddr)
+    badHash.setReg(9, 100)
+    an[io.forge.jam.protocol.HostCallPanic] should be thrownBy hostCalls.dispatch(HostCall.QUERY, badHash)
   }

@@ -73,3 +73,55 @@ trait HostCallTestBase extends AnyFunSuite with Matchers with ScalaCheckProperty
 
   protected def createMockInstance(gas: Long = 1000000L): MockPvmInstance =
     new MockPvmInstance(memorySize = 0x100000, initialGas = gas)
+
+
+  protected val Self: Long = -1L
+
+  protected val UnmappedAddr: Int = 0x200000
+
+  protected def createTestContextWith(
+      serviceIndex: Long,
+      accounts: Map[Long, ServiceAccount],
+      timeslot: Long = 1000L
+  ): AccumulationContext =
+    val state = PartialState(
+      accounts = accounts,
+      stagingSet = mutable.ListBuffer.empty,
+      authQueue = Vector.empty,
+      manager = 0L,
+      assigners = mutable.ListBuffer.empty,
+      delegator = 0L,
+      registrar = 0L,
+      alwaysAccers = mutable.Map.empty
+    )
+    AccumulationContext(
+      initialState = state,
+      serviceIndex = serviceIndex,
+      timeslot = timeslot,
+      entropy = JamBytes.zeros(32)
+    )
+
+  protected def createJuniorAccount(
+      supervisor: Long,
+      balance: Long = 100000L,
+      supervisorCreationSlot: Long = 0L
+  ): ServiceAccount =
+    val account = createTestAccount(balance)
+    account.copy(info =
+      account.info.copy(supervisor = supervisor, supervisorCreationSlot = supervisorCreationSlot)
+    )
+
+  protected def createSupervisorContext(
+      caller: Long = 100L,
+      balance: Long = 100000L,
+      timeslot: Long = 1000L
+  ): AccumulationContext =
+    createTestContextWith(
+      caller,
+      Map(
+        100L -> createTestAccount(balance),
+        200L -> createJuniorAccount(supervisor = 100L, balance = balance),
+        300L -> createJuniorAccount(supervisor = 300L, balance = balance)
+      ),
+      timeslot
+    )

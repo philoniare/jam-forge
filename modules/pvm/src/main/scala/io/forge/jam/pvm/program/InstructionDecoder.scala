@@ -208,7 +208,7 @@ object InstructionDecoder:
     val instruction = kindTable(opcodeByte) match
       case KindArgless => arglessTable(opcodeByte)
       case KindRegs2 => regs2Table(opcodeByte)(regLo(b1), regHi(b1))
-      case KindRegs3 => regs3Table(opcodeByte)(clampReg(byteAt(code, offset + 2)), regLo(b1), regHi(b1))
+      case KindRegs3 => regs3Table(opcodeByte)(regLo(byteAt(code, offset + 2)), regLo(b1), regHi(b1))
       case KindRegImm =>
         regImmTable(opcodeByte)(regLo(b1), readSigned(code, offset + 2, math.min(4, math.max(0, len - 1))))
       case KindRegs2Imm =>

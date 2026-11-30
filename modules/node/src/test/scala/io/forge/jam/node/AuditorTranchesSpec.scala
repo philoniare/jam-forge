@@ -123,10 +123,10 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       Announcement(its, Ed25519ZebraWrapper.sign(devKeys(v).ed25519Secret, announcementMessage(n, its, blockHash)))
 
     def s0(v: Int): Array[Byte] =
-      BandersnatchWrapper.ietfVrfSign(devKeys(v).bandersnatchSecret, initialInput(y), Array.emptyByteArray)
+      BandersnatchWrapper.thinVrfSign(devKeys(v).bandersnatchSecret, initialInput(y), Array.emptyByteArray)
 
     def sn(v: Int, n: Int): Array[Byte] =
-      BandersnatchWrapper.ietfVrfSign(devKeys(v).bandersnatchSecret, laterInput(y, report, n), Array.emptyByteArray)
+      BandersnatchWrapper.thinVrfSign(devKeys(v).bandersnatchSecret, laterInput(y, report, n), Array.emptyByteArray)
 
     def yn(v: Int, n: Int): Array[Byte] = BandersnatchVrf.getVrfOutput(sn(v, n)).get
 
@@ -209,7 +209,7 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
     while !cond && System.currentTimeMillis() < deadline do Thread.sleep(2)
     if !cond then fail(s"timed out waiting for: $what")
 
-  private def withAuditor(body: Fixture => Unit): Unit = withAuditorKeys(Nil, BandersnatchWrapper.ietfVrfSign)(body)
+  private def withAuditor(body: Fixture => Unit): Unit = withAuditorKeys(Nil, BandersnatchWrapper.thinVrfSign)(body)
 
   private def withAuditorKeys(
       ownKeys: Seq[ValidatorKeySet],
@@ -462,37 +462,45 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
   }
 
   test("a later-tranche VRF signature is made once per (block, report, tranche), not at every tick") {
-    val ours = devKeys(4)
-    val later = new AtomicInteger()
-    val signer: (Array[Byte], Array[Byte], Array[Byte]) => Array[Byte] = (secret, input, aux) =>
-      if input.length == initialInput(new Array[Byte](32)).length then Array.emptyByteArray
-      else
-        later.incrementAndGet()
-        BandersnatchWrapper.ietfVrfSign(secret, input, aux)
-    withAuditorKeys(Seq(ours), signer) { f =>
-      val y1 = BandersnatchVrf.getVrfOutput(f.sn(4, 1)).get
-      val y2 = BandersnatchVrf.getVrfOutput(f.sn(4, 2)).get
-      if escalates(y1, devKeys.size, 1) || escalates(y2, devKeys.size, 1) then
-        cancel("validator 4 escalates for this block's fixed VRF output; nothing to count across ticks")
-      f.track()
-      f.announce0(1) shouldBe true // a tranche-0 no-show for tranche 1
-      f.settle()
-      later.get shouldBe 0
-      f.at(1)
-      (0 until 20).foreach(_ => f.settle())
-      later.get shouldBe 1
-      val w = Seq(2, 3, 5)
-        .find(v => peerEscalates(f.yn(v, 1), devKeys.size, 1))
-        .getOrElse(cancel("no other validator escalates in tranche 1"))
-      f.auditor.receiveAnnouncement(
-        devKeys(w).ed25519Public,
-        encodeHead(f.blockHash, 1, f.announcement(w, 1)),
-        encodeLaterEvidence(Seq(f.sn(w, 1) -> Seq(NoShow(1, f.announcement(1, 0)))))
-      )
-      f.drain()
-      f.at(2)
-      (0 until 20).foreach(_ => f.settle())
-      later.get shouldBe 2
+    // Our validator must not escalate by itself in tranches 1 and 2, or there is nothing to count across ticks.
+    // Which validators do depends on the block's VRF output, so the first that fits is taken.
+    def runAs(own: Int): Boolean =
+      val later = new AtomicInteger()
+      var ran = false
+      val signer: (Array[Byte], Array[Byte], Array[Byte]) => Array[Byte] = (secret, input, aux) =>
+        if input.length == initialInput(new Array[Byte](32)).length then Array.emptyByteArray
+        else
+          later.incrementAndGet()
+          BandersnatchWrapper.thinVrfSign(secret, input, aux)
+      withAuditorKeys(Seq(devKeys(own)), signer) { f =>
+        val quiet = Seq(1, 2).forall(n => !escalates(BandersnatchVrf.getVrfOutput(f.sn(own, n)).get, devKeys.size, 1))
+        // Validator 1 is the tranche-0 no-show; another validator's escalation in tranche 1 brings us to tranche 2.
+        val escalating = devKeys.indices.filter(v => v != own && v != 1).find(v => peerEscalates(f.yn(v, 1), devKeys.size, 1))
+        if quiet && escalating.isDefined then
+          val w = escalating.get
+          f.track()
+          f.announce0(1) shouldBe true // a tranche-0 no-show for tranche 1
+          f.settle()
+          later.get shouldBe 0
+          f.at(1)
+          (0 until 20).foreach(_ => f.settle())
+          later.get shouldBe 1
+          f.auditor.receiveAnnouncement(
+            devKeys(w).ed25519Public,
+            encodeHead(f.blockHash, 1, f.announcement(w, 1)),
+            encodeLaterEvidence(Seq(f.sn(w, 1) -> Seq(NoShow(1, f.announcement(1, 0)))))
+          )
+          f.drain()
+          f.at(2)
+          (0 until 20).foreach(_ => f.settle())
+          later.get shouldBe 2
+          ran = true
+      }
+      ran
+
+    val own = devKeys.indices.filter(_ != 1).find(runAs)
+    withClue("no validator stays quiet in tranches 1 and 2 while another escalates in tranche 1: ") {
+      own shouldBe defined
     }
   }
 
@@ -503,7 +511,7 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       maxResendsPerTick: Int = AuditorService.MaxResendsPerTick
   )(body: Fixture => Unit): Unit =
     val audit: WorkReport => Option[Boolean] = _ => { audits.incrementAndGet(); Some(true) }
-    withAuditorKeys(Seq(devKeys(1)), BandersnatchWrapper.ietfVrfSign, Some(audit), egressOf, maxResendsPerTick) { f =>
+    withAuditorKeys(Seq(devKeys(1)), BandersnatchWrapper.thinVrfSign, Some(audit), egressOf, maxResendsPerTick) { f =>
       f.track()
       f.settle()
       eventually("our positive judgment") { f.drain(); f.auditor.judgesOf(f.report)._1 == Set(1) }
@@ -514,7 +522,7 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
   private def checkOurs(f: Fixture, peer: Peer): Unit =
     val (head, evidence) = peer.announcements.peek
     head.toSeq shouldBe encodeHead(f.blockHash, 0, f.announcement(1, 0)).toSeq
-    BandersnatchVrf.ietfVrfVerify(devKeys(1).bandersnatchPublic, initialInput(f.y), Array.emptyByteArray, evidence)
+    BandersnatchVrf.thinVrfVerify(devKeys(1).bandersnatchPublic, initialInput(f.y), Array.emptyByteArray, evidence)
       .isDefined shouldBe true
     peer.judgments.peek.toSeq shouldBe AuditFlood.judgment(1, devKeys(1), f.report, valid = true).toSeq
 
@@ -607,7 +615,7 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
   }
 
   private def withOwnNegativeJudgment(included: Boolean = true, inlineForm: Boolean = false)(body: Fixture => Unit): Unit =
-    withAuditorKeys(Seq(devKeys(1)), BandersnatchWrapper.ietfVrfSign, Some(_ => Some(false)), inlineGuarantee = inlineForm) { f =>
+    withAuditorKeys(Seq(devKeys(1)), BandersnatchWrapper.thinVrfSign, Some(_ => Some(false)), inlineGuarantee = inlineForm) { f =>
       if included then f.include()
       f.track()
       f.settle()
@@ -666,7 +674,7 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
   }
 
   test("asked for the inline form, our positive judgment is the same message as before") {
-    withAuditorKeys(Seq(devKeys(1)), BandersnatchWrapper.ietfVrfSign, Some(_ => Some(true)), inlineGuarantee = true) { f =>
+    withAuditorKeys(Seq(devKeys(1)), BandersnatchWrapper.thinVrfSign, Some(_ => Some(true)), inlineGuarantee = true) { f =>
       f.include()
       f.track()
       f.settle()

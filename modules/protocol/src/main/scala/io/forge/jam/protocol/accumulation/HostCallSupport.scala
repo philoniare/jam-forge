@@ -65,6 +65,19 @@ private[accumulation] trait HostCallSupport:
   protected def argServiceId(instance: PvmInstance, reg: Int): ULong =
     getReg(instance, reg)
 
+  protected def argServiceOrSelf(instance: PvmInstance, reg: Int): Long =
+    val v = instance.reg(reg)
+    if v == -1L then context.serviceIndex else v
+
+  protected def effectiveSupervisor(d: Long): Long =
+    ServiceAccount.effectiveSupervisor(context.x.accounts, d)
+
+  protected def supervises(d: Long): Boolean =
+    context.serviceIndex == effectiveSupervisor(d)
+
+  protected def mayModify(d: Long): Boolean =
+    context.serviceIndex == d || supervises(d)
+
   /** Read a register as a value constrained to `Nbits(32)`
     * (preimage lengths, counts, core/service indices used as array bounds).
     * Returns the value as a Long when it fits in 32 bits, or `None` when it is
@@ -79,6 +92,10 @@ private[accumulation] trait HostCallSupport:
   /** Read a register as a guest memory address, see [[io.forge.jam.protocol.pvmhost.PvmRunner.memAddr]]. */
   protected def argAddr(instance: PvmInstance, reg: Int): Int =
     io.forge.jam.protocol.pvmhost.PvmRunner.memAddr(instance.reg(reg))
+
+  /** z ∈ N_P: query, solicit, forget, provide and new return HUH otherwise. */
+  protected def inPreimageLen(z: ULong): Boolean =
+    z < ULong(io.forge.jam.core.constants.PreimageLenBound)
 
   protected def panic(message: String): Nothing =
     throw new io.forge.jam.protocol.HostCallPanic(message)
@@ -151,6 +168,17 @@ private[accumulation] trait HostCallSupport:
     */
   protected def meetsThreshold(balance: Long, threshold: Long): Boolean =
     ULong(balance) >= ULong(threshold)
+
+  /** GP #581: whether a footprint grown by `itemsDelta` items and `bytesDelta` octets leaves N_2^32 items or
+    * N_2^64 octets. `items` and `bytesUsed` hold unsigned values; only growth can leave the range.
+    */
+  protected def footprintOverflows(info: ServiceInfo, itemsDelta: Int, bytesDelta: Long): Boolean =
+    (itemsDelta > 0 && (info.items.toLong & 0xffffffffL) + itemsDelta > 0xffffffffL) ||
+      (bytesDelta > 0 && java.lang.Long.compareUnsigned(info.bytesUsed + bytesDelta, info.bytesUsed) < 0)
+
+  protected def meetsThreshold(info: ServiceInfo, threshold: Long): Boolean =
+    val sum = ULong(info.balance) + ULong(info.supervisorBalance)
+    sum < ULong(info.balance) || sum >= ULong(threshold)
 
   /** Encode a little-endian integer into a byte array. Forwarder to
     * [[io.forge.jam.core.LittleEndian]], kept on the trait for the handler call sites.

@@ -109,7 +109,7 @@ object FullSizeBench:
     val tBuild = System.nanoTime()
     val messages = keys.indices.map { v =>
       val k = keys(v)
-      val s0 = BandersnatchWrapper.ietfVrfSign(k.bandersnatchSecret, initialInput(vrfOutput), Array.emptyByteArray)
+      val s0 = BandersnatchWrapper.thinVrfSign(k.bandersnatchSecret, initialInput(vrfOutput), Array.emptyByteArray)
       val y = BandersnatchVrf.getVrfOutput(s0).getOrElse(throw new IllegalStateException("no VRF output"))
       val items = initialCores(reports, y).sorted.flatMap(c => reports(c).map(c -> _))
       val signature = Ed25519ZebraWrapper.sign(k.ed25519Secret, announcementMessage(0, items, hash))

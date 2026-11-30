@@ -1,6 +1,6 @@
 package io.forge.jam.conformance
 
-import io.forge.jam.core.ChainConfig
+import io.forge.jam.core.{ChainConfig, GpVersion}
 import io.forge.jam.protocol.pvmhost.NativeRunner
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funspec.AnyFunSpec
@@ -11,7 +11,7 @@ import java.nio.file.{Files, Paths}
 /**
  * Conformance tests for JAM fuzz report traces.
  *
- * These tests load JSON trace files from jam-conformance/fuzz-reports/0.8.0/traces/
+ * These tests load JSON trace files from jam-conformance/fuzz-reports/<GP version>/traces/
  * and verify that our implementation produces the expected post-state after importing each block.
  *
  * Each trace file contains:
@@ -31,10 +31,11 @@ class FuzzReportTraceSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
 
   // Base directory for test vectors
   private val baseDir = sys.props.getOrElse("jam.base.dir", System.getProperty("user.dir"))
+  private val versionDir = Paths.get(baseDir, "jam-conformance", "fuzz-reports", GpVersion.Name)
   // TINY-config traces
-  private val tracesDir = Paths.get(baseDir, "jam-conformance", "fuzz-reports", "0.8.0", "traces")
+  private val tracesDir = versionDir.resolve("traces")
   // FULL-config traces
-  private val fullTracesDir = Paths.get(baseDir, "jam-conformance", "fuzz-reports", "0.8.0", "full-traces")
+  private val fullTracesDir = versionDir.resolve("full-traces")
 
   private val requireCorpus = sys.props.get("jam.fuzz.requireCorpus").exists(_.toBoolean)
   private val compareKeyvals = sys.props.get("jam.fuzz.compareKeyvals").exists(_.toBoolean)
@@ -46,6 +47,8 @@ class FuzzReportTraceSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
 
   private def requireCorpusPath(path: java.nio.file.Path, label: String): Boolean =
     if Files.exists(path) then true
+    else if Files.isDirectory(versionDir.getParent) && !Files.isDirectory(versionDir) then
+      cancel(s"jam-conformance has no fuzz reports for GP ${GpVersion.Name}: $versionDir")
     else missingCorpus(s"[FUZZ-CORPUS MISSING] $label not found, skipping (1 suite skipped): $path")
 
   /** Trace directories under `dir`, sorted by name; a directory with none (empty or unreadable) is a missing corpus. */
@@ -63,7 +66,7 @@ class FuzzReportTraceSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
       .sortBy(_.getName)
       .toList
 
-  describe("v0.8.0 Fuzz Report Traces"):
+  describe(s"v${GpVersion.Name} Fuzz Report Traces"):
 
     describe("single trace validation"):
 
@@ -135,7 +138,7 @@ class FuzzReportTraceSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
 
     describe("all traces validation"):
 
-      it("should pass all v0.8.0 fuzz report traces"):
+      it(s"should pass all v${GpVersion.Name} fuzz report traces"):
         requireCorpusPath(tracesDir, "TINY traces directory")
         requireTraceDirs(tracesDir, "TINY traces directory")
 
@@ -151,7 +154,7 @@ class FuzzReportTraceSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
         val errorsByTrace = errors.groupBy(_.traceId)
 
         // Report summary
-        println(s"\n=== v0.8.0 Fuzz Report Traces Summary ===")
+        println(s"\n=== v${GpVersion.Name} Fuzz Report Traces Summary ===")
         println(s"Total files: ${results.size}")
         println(s"Passed: ${successes.size}")
         println(s"Failed: ${failures.size} (in ${failuresByTrace.size} traces)")
@@ -204,13 +207,13 @@ class FuzzReportTraceSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
     describe("FULL config traces validation"):
 
       it("should pass all FULL-config (1023-validator) fuzz report traces"):
-        // jam-conformance publishes no FULL-config corpus for 0.8.0 (no fuzz-reports/0.8.0/full-traces), so its
-        // absence from a present 0.8.0 corpus is not a missing corpus. The submodule not being
+        // jam-conformance has published no FULL-config corpus (no fuzz-reports/<version>/full-traces), so its
+        // absence from a present corpus for this GP version is not a missing corpus. The submodule not being
         // checked out, or a full-traces directory without traces, still is.
-        requireCorpusPath(fullTracesDir.getParent, "fuzz-reports/0.8.0 directory")
+        requireCorpusPath(fullTracesDir.getParent, s"fuzz-reports/${GpVersion.Name} directory")
         if !Files.exists(fullTracesDir) then
           cancel(
-            s"no FULL corpus published for 0.8.0: jam-conformance has no ${fullTracesDir.getFileName} directory " +
+            s"no FULL corpus published for ${GpVersion.Name}: jam-conformance has no ${fullTracesDir.getFileName} directory " +
               s"(not a missing corpus; add traces at $fullTracesDir to run this test)"
           )
         requireTraceDirs(fullTracesDir, "FULL traces directory")
@@ -225,7 +228,7 @@ class FuzzReportTraceSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
         val failuresByTrace = failures.groupBy(_.traceId)
         val errorsByTrace = errors.groupBy(_.traceId)
 
-        println(s"\n=== v0.8.0 FULL Config Traces Summary ===")
+        println(s"\n=== v${GpVersion.Name} FULL Config Traces Summary ===")
         println(s"Total files: ${results.size}")
         println(s"Passed: ${successes.size}")
         println(s"Failed: ${failures.size} (in ${failuresByTrace.size} traces)")
