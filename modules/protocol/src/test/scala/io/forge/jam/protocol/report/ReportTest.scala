@@ -43,6 +43,9 @@ class ReportTest extends AnyFunSuite with Matchers:
   // Helper to create empty byte array
   private def emptyBytes: Array[Byte] = Array.emptyByteArray
 
+  private val twoGuarantors: List[GuaranteeSignature] =
+    List(0, 1).map(i => GuaranteeSignature(ValidatorIndex(i), Ed25519Signature(Array.fill(64)(0.toByte))))
+
   // Helper to create a minimal valid state
   private def createMinimalState(
     validators: Int,
@@ -655,12 +658,12 @@ class ReportTest extends AnyFunSuite with Matchers:
     val guarantee1 = GuaranteeExtrinsic(
       report = workReport1,
       slot = Timeslot(10),
-      signatures = List.empty
+      signatures = twoGuarantors
     )
     val guarantee2 = GuaranteeExtrinsic(
       report = workReport2,
       slot = Timeslot(10),
-      signatures = List.empty
+      signatures = twoGuarantors
     )
 
     val input = ReportInput(guarantees = List(guarantee1, guarantee2), slot = 10)
@@ -721,7 +724,7 @@ class ReportTest extends AnyFunSuite with Matchers:
     val guarantee = GuaranteeExtrinsic(
       report = workReport,
       slot = Timeslot(10),
-      signatures = List.empty
+      signatures = twoGuarantors
     )
 
     val input = ReportInput(

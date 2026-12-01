@@ -679,8 +679,7 @@ final class AuditorService(
         if admission == WorkGate.Admission.Full then as.foreach(a => refusedAnnouncements.note(a.header))
         admission == WorkGate.Admission.Admitted
 
-  /** Keep an announcement for a block we have not imported, which cannot be checked without the block. Only a
-    */
+  /** Keep an announcement for a block we have not imported, which cannot be checked without the block. */
   private def keepAnnouncement(peer: Ed25519PublicKey, a: Announcement, receivedAt: Long): Unit =
     if isValidator(peer) then
       val mine = pendingAnnouncements.getOrElseUpdate(peer, mutable.LinkedHashMap.empty)
@@ -1061,11 +1060,16 @@ final class AuditorService(
       mine.put((reportHash, valid), (signature, epoch))
       while mine.size > AuditorService.PendingJudgmentsPerValidator do mine.remove(mine.head._1)
 
-  /** Sizes of the peer-fed audit state: (reports with a recorded judgment, recorded judgments, judgments waiting
-    * for a block, announcements waiting for a block).
-    */
+  /** `f` on the audit thread, once no peer message is still on its way to that thread. */
   private def observed[A](f: => A): A =
-    def ask(): (Int, A) = exec.submit(() => (asideInFlight.get(), f)).get(30, TimeUnit.SECONDS)
+    def ask(): (Int, A) =
+      exec
+        .submit { () =>
+          // A message is queued on `intake` before it leaves `asideInFlight`, so that count is read first.
+          val aside = asideInFlight.get()
+          (aside + intake.queued, f)
+        }
+        .get(30, TimeUnit.SECONDS)
     var answer = ask()
     val deadline = System.nanoTime() + 30_000_000_000L
     while answer._1 > 0 && System.nanoTime() < deadline do
@@ -1073,6 +1077,9 @@ final class AuditorService(
       answer = ask()
     answer._2
 
+  /** Sizes of the peer-fed audit state: (reports with a recorded judgment, recorded judgments, judgments waiting
+    * for a block, announcements waiting for a block).
+    */
   private[node] def bufferSizes: (Int, Int, Int, Int) =
     observed(
       (
