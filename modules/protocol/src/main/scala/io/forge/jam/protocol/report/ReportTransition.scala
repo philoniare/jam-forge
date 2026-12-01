@@ -149,7 +149,6 @@ object ReportTransition:
     val result =
       for
         _ <- validateGuaranteesOrder(input.guarantees)
-        _ <- validateNoDuplicatePackages(input.guarantees, shared, input)
         processedGuarantees <- processGuarantees(
           input,
           preState,
@@ -219,7 +218,6 @@ object ReportTransition:
       val input = ReportInput(guarantees, slot, knownPackages)
       for
         _ <- validateGuaranteesOrder(guarantees)
-        _ <- validateNoDuplicatePackages(guarantees, shared, input)
         _ <- processGuarantees(
           input,
           preState,
@@ -258,6 +256,7 @@ object ReportTransition:
       _ <- forEach(input.guarantees)(validateGuarantors(_, input.slot, cacheFor, signatures, config))
       // Every signature of the block is in the batch by now, with its key already resolved.
       _ <- if verifySignatures then checkSignatures(signatures, deferSignatures) else Right(())
+      _ <- validateNoDuplicatePackages(input.guarantees, shared, input)
       _ <- forEach(input.guarantees)(guarantee =>
         validateReport(
           guarantee,
@@ -528,9 +527,9 @@ object ReportTransition:
         loads.map(l => l.extrinsicSize.toLong + l.imports.toLong * constants.Csegmentfootprint).sum <=
         constants.Cmaxinputsize
     for
-      _ <- ensure(workReport.packageSpec.exportsCount.toLong == exports, ReportErrorCode.BadExportsCount)
       _ <- ensure(refineLoadOk, ReportErrorCode.RefineLoadTooHigh)
       _ <- ensure(workReport.packageSpec.length.toLong <= constants.Cmaxbundlesize, ReportErrorCode.BundleTooBig)
+      _ <- ensure(workReport.packageSpec.exportsCount.toLong == exports, ReportErrorCode.BadExportsCount)
       _ <- ensure(workReport.authGasUsed.value <= ULong(config.packageAuthGas), ReportErrorCode.AuthGasTooHigh)
     yield ()
 

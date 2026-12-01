@@ -60,7 +60,6 @@ val strictTests = sys.props.get("jam.test.strict").exists(_.toBoolean)
 
 val allowedCancels = Map(
   "io.forge.jam.conformance.FuzzReportTraceSpec" -> 5,
-  "io.forge.jam.conformance.FuzzProtoSpec" -> 2,
   "io.forge.jam.conformance.FuzzReportRegressionSpec" -> 1,
   "io.forge.jam.node.TwoNodeSyncSpec" -> 2,
   "io.forge.jam.node.StateRangeSpec" -> 1,
