@@ -20,7 +20,6 @@ jamtestvectors/
 !jamtestvectors/traces/preimages/*.bin
 !jamtestvectors/traces/preimages_light/*.bin
 graypaper/
-modules/crypto/native/ark-vrf/
 # Keep jam-conformance/fuzz-reports for CRaC warmup traces
 jam-conformance/crypto/
 jam-conformance/fuzz-perf/
