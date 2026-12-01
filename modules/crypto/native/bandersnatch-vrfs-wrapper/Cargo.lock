@@ -183,8 +183,7 @@ dependencies = [
 
 [[package]]
 name = "ark-vrf"
-version = "0.6.0"
-source = "git+https://github.com/davxy/ark-vrf?tag=v0.6.0#dfb696dfb92425009af80dbbb403e647f6c9e3e4"
+version = "0.7.0"
 dependencies = [
  "ark-bls12-381",
  "ark-ec",
@@ -193,6 +192,7 @@ dependencies = [
  "ark-serialize",
  "ark-std",
  "digest",
+ "getrandom_or_panic",
  "rayon",
  "sha2",
  "w3f-ring-proof",
@@ -1195,9 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "w3f-plonk-common"
-version = "0.0.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e24647403dfe8eeb4ef57358e41c29c1ae253c4a123ef9e04d3029fabca38bc2"
+version = "0.0.11"
 dependencies = [
  "ark-ec",
  "ark-ff",
@@ -1213,9 +1211,7 @@ dependencies = [
 
 [[package]]
 name = "w3f-ring-proof"
-version = "0.0.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b86bf57d9f25c1020c372f1a64069fef9f158db85cd6ef087cee560337bed56d"
+version = "0.0.11"
 dependencies = [
  "ark-ec",
  "ark-ff",

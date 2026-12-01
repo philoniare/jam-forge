@@ -41,7 +41,7 @@
 ### Clone the Repository
 
 ```bash
-# Clone with submodules (includes graypaper and jamtestvectors)
+# Clone with submodules (graypaper, jamtestvectors, and the ark-vrf and ring-proof forks the native build needs)
 cd /jam
 git submodule update --init --recursive
 ```
@@ -77,6 +77,8 @@ jam/
 │   │   ├── src/
 │   │   └── native/           # Rust native libraries
 │   │       ├── bandersnatch-vrfs-wrapper/
+│   │       ├── ark-vrf/      # Our fork of davxy/ark-vrf (submodule), built by the wrapper
+│   │       ├── ring-proof/   # Our fork of w3f/ring-proof (submodule), built by the wrapper
 │   │       ├── ed25519-zebra-wrapper/
 │   │       └── erasure-coding-wrapper/
 │   ├── pvm/                  # PolkaVM virtual machine

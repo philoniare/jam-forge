@@ -1,8 +1,8 @@
-use ark_ec_vrfs::reexports::ark_ec::AffineRepr;
+use ark_ec_vrfs::reexports::ark_ec::{AffineRepr, CurveGroup};
 use ark_ec_vrfs::reexports::ark_serialize;
 use ark_ec_vrfs::ring::RingSetup;
 use ark_ec_vrfs::suites::bandersnatch::BandersnatchSha512Ell2;
-use ark_ec_vrfs::{Input, Output, Public, Secret, VrfIo};
+use ark_ec_vrfs::{Input, Output, PublicKey, SecretKey, IoPair};
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 
 // Bandersnatch signatures are Thin VRF proofs (VRF spec draft 35), no longer IETF VRF.
@@ -69,10 +69,10 @@ fn ring_verifier(commitment: &[u8], ring_size: jint) -> Result<Arc<RingVerifier>
 }
 type BanderInput = Input<BandersnatchSha512Ell2>;
 type BanderOutput = Output<BandersnatchSha512Ell2>;
-type BanderPublic = Public<BandersnatchSha512Ell2>;
-type BanderSecret = Secret<BandersnatchSha512Ell2>;
+type BanderPublic = PublicKey<BandersnatchSha512Ell2>;
+type BanderSecret = SecretKey<BandersnatchSha512Ell2>;
 
-/// Public keys already decoded with the subgroup check, by their encoding. Block seals and entropy
+/// PublicKey keys already decoded with the subgroup check, by their encoding. Block seals and entropy
 /// sources are signed by the current validators, so the same few keys come back every block.
 static PUBLIC_KEYS: OnceLock<Mutex<HashMap<[u8; 32], BanderPublic>>> = OnceLock::new();
 const PUBLIC_KEYS_MAX: usize = 4096;
@@ -222,7 +222,7 @@ impl Verifier {
             .map_err(|_| VrfError::DeserializationError("invalid signature format"))?;
         let input_data = [b"jam_ticket_seal", &entropy[..], &[attempt]].concat();
 
-        let io = VrfIo { input: vrf_input_point(&input_data), output: signature.output };
+        let io = IoPair { input: vrf_input_point(&input_data), output: signature.output };
 
         let verifier = ring_verifier(commitment, ring_size)?;
         if signature.proof.verify(io, [], &verifier).is_err() {
@@ -238,7 +238,7 @@ impl Verifier {
     /// signature fails to decode or verify, an error and no outputs, without saying which.
     ///
     /// This is ark-vrf's `ring::BatchVerifier` with its two halves kept apart, so that they are verified at the
-    /// same time.
+    /// same time, and with their multi-scalar multiplications done by [`batch_msm`].
     fn ring_vrf_verify_batch(
         entropy: &[u8],
         attempts: &[u8],
@@ -268,7 +268,7 @@ impl Verifier {
                     .ok_or(VrfError::DeserializationError("invalid signature format"))?;
                 let input_data = [b"jam_ticket_seal", entropy, &[attempt]].concat();
                 let input = input_point(&input_data).ok_or(VrfError::VerificationError)?;
-                let io = VrfIo { input, output: ticket.output };
+                let io = IoPair { input, output: ticket.output };
                 let key_commitment =
                     ticket.pedersen.key_commitment().into_te().ok_or(VrfError::VerificationError)?;
                 let pedersen = PedersenItem::new(io, [], &ticket.pedersen);
@@ -289,21 +289,11 @@ impl Verifier {
             ring_batch.push_prepared(ring);
             outputs.extend_from_slice(&hash);
         }
-        // The Pedersen half runs on a thread of its own (see `verify_pools`) while this thread does the pairing
-        // check; sharing rayon's global pool, the two slow each other down.
-        let (pedersen_ok, ring_ok) = with_verify_pool(|pool| match pool {
-            Some(pool) => pool.in_place_scope(|scope| {
-                let (sender, pedersen_ok) = std::sync::mpsc::sync_channel(1);
-                let pedersen_batch = &pedersen_batch;
-                scope.spawn(move |_| {
-                    let _ = sender.send(pedersen_batch.verify().is_ok());
-                });
-                let ring_ok = ring_batch.verify();
-                // A panic in the Pedersen job drops the sender: the batch is then refused.
-                (pedersen_ok.recv().unwrap_or(false), ring_ok)
-            }),
-            None => (pedersen_batch.verify().is_ok(), ring_batch.verify()),
-        });
+        // Both halves at once in the global pool, each with [`batch_msm`] for its multiplications.
+        let (pedersen_ok, ring_ok) = rayon::join(
+            || pedersen_batch.verify_with(|bases, scalars| batch_msm(bases, scalars)).is_ok(),
+            || ring_batch.verify_with(|bases, scalars| batch_msm(bases, scalars)),
+        );
         if pedersen_ok && ring_ok {
             Ok(outputs)
         } else {
@@ -343,7 +333,7 @@ fn decode_ring_signature(bytes: &[u8]) -> Option<RingTicket> {
     let RingBareProof {
         column_commitments,
         columns_at_zeta,
-        quotient_commitment,
+        quotient_chunks,
         lin_at_zeta_omega,
         agg_at_zeta_proof,
         lin_at_zeta_omega_proof,
@@ -353,7 +343,7 @@ fn decode_ring_signature(bytes: &[u8]) -> Option<RingTicket> {
         &|| pedersen.check().is_ok(),
         &|| column_commitments.check().is_ok(),
         &|| columns_at_zeta.check().is_ok(),
-        &|| quotient_commitment.check().is_ok(),
+        &|| quotient_chunks.check().is_ok(),
         &|| lin_at_zeta_omega.check().is_ok(),
         &|| agg_at_zeta_proof.check().is_ok(),
         &|| lin_at_zeta_omega_proof.check().is_ok(),
@@ -513,7 +503,7 @@ pub extern "system" fn Java_io_forge_jam_vrfs_BandersnatchWrapper_ringVrfSign(
     }
 
     let input_data = [b"jam_ticket_seal", &entropy_data[..], &[attempt as u8]].concat();
-    let io = secret.vrf_io(vrf_input_point(&input_data));
+    let io = secret.io_pair(vrf_input_point(&input_data));
 
     let ring_ctx = match ring_context(ring_size) {
         Ok(ctx) => ctx,
@@ -674,41 +664,168 @@ fn in_prime_subgroup(p: &BanderAffine) -> bool {
     }
 }
 
-/// Decodes a Thin VRF signature with the same accept/reject behaviour as
-/// `ThinVrfSignature::deserialize_compressed`, using [`in_prime_subgroup`] for both points. ark-vrf's verifier
-/// does not re-check subgroup membership, so every check of the checked decoder is made here.
-fn decode_thin_signature(bytes: &[u8]) -> Option<ThinVrfSignature> {
-    // The output point must not be the identity.
-    let output = BanderOutput::deserialize_compressed_unchecked(bytes.get(..32)?).ok()?;
-    let point = output.point();
-    if point.is_zero() || !point.is_on_curve() || !in_prime_subgroup(&point) {
-        return None;
-    }
-    // `R` must be canonically encoded; the identity is a legal `R`.
-    let r_bytes = bytes.get(32..64)?;
-    let r = BanderAffine::deserialize_compressed_unchecked(r_bytes).ok()?;
+type BanderProjective = <BanderAffine as AffineRepr>::Group;
+type BanderScalar = ark_ec_vrfs::ScalarField<BandersnatchSha512Ell2>;
+
+/// Decodes a VRF output point as `BanderOutput::deserialize_compressed` does: canonical, on the curve, in the
+/// prime-order subgroup and not the identity, with [`in_prime_subgroup`] for the subgroup.
+fn decode_output(bytes: &[u8; 32]) -> Option<BanderOutput> {
+    let output = BanderOutput::deserialize_compressed_unchecked(&bytes[..]).ok()?;
+    let point = output.into_affine();
+    (!point.is_zero() && point.is_on_curve() && in_prime_subgroup(&point)).then_some(output)
+}
+
+/// Decodes the nonce commitment `R` of a Thin proof as `ThinProof::deserialize_compressed` does: canonical, on
+/// the curve and in the prime-order subgroup. The identity is a legal `R`.
+fn decode_nonce_commitment(bytes: &[u8; 32]) -> Option<BanderAffine> {
+    let r = BanderAffine::deserialize_compressed_unchecked(&bytes[..]).ok()?;
     let mut canonical = [0u8; 32];
     r.serialize_compressed(&mut canonical[..]).ok()?;
-    if canonical != r_bytes || !r.is_on_curve() || !in_prime_subgroup(&r) {
-        return None;
+    (canonical == *bytes && r.is_on_curve() && in_prime_subgroup(&r)).then_some(r)
+}
+
+/// The three 32-byte parts of a signature: output point, `R` and the response scalar `s`, the last one decoded.
+fn split_thin_signature(bytes: &[u8]) -> Option<([u8; 32], [u8; 32], BanderScalar)> {
+    let output = bytes.get(..32)?.try_into().ok()?;
+    let r = bytes.get(32..64)?.try_into().ok()?;
+    let s = BanderScalar::deserialize_compressed(bytes.get(64..96)?).ok()?;
+    Some((output, r, s))
+}
+
+/// The three decoders together, with the same accept/reject behaviour as
+/// `ThinVrfSignature::deserialize_compressed`: the tests hold them to it. ark-vrf's verifier does not re-check
+/// subgroup membership, so every check of the checked decoder is made by them.
+#[cfg(test)]
+fn decode_thin_signature(bytes: &[u8]) -> Option<ThinVrfSignature> {
+    let (output, r, s) = split_thin_signature(bytes)?;
+    let output = decode_output(&output)?;
+    let r = decode_nonce_commitment(&r)?;
+    Some(ThinVrfSignature { output, proof: ThinProof::from_parts_unchecked(r, s) })
+}
+
+/// wNAF window for the generator, whose table is built once, and for the points that differ per signature.
+const GENERATOR_WINDOW: usize = 8;
+const POINT_WINDOW: usize = 5;
+
+/// The odd multiples `P, 3P, .., (2^(window-1) - 1)P`: one per digit magnitude of a width-`window` NAF.
+fn odd_multiples<G: CurveGroup>(point: &G::Affine, window: usize) -> Vec<G> {
+    let twice = point.into_group().double();
+    let mut multiple = point.into_group();
+    let mut table = Vec::with_capacity(1 << (window - 2));
+    table.push(multiple);
+    for _ in 1..(1usize << (window - 2)) {
+        multiple += twice;
+        table.push(multiple);
     }
-    // Rebuild the proof from `R` uncompressed, which avoids a second square root.
-    let mut proof = [0u8; 96];
-    if r.uncompressed_size() != 64 {
-        return None;
+    table
+}
+
+fn generator_multiples() -> &'static [BanderProjective] {
+    use ark_ec_vrfs::Suite;
+    static TABLE: OnceLock<Vec<BanderProjective>> = OnceLock::new();
+    TABLE.get_or_init(|| odd_multiples(&BandersnatchSha512Ell2::GENERATOR, GENERATOR_WINDOW))
+}
+
+/// One term `±scalar * P` of [`multi_scalar_mul`]: the odd multiples of `P` for `window`.
+struct Term<'a, G: CurveGroup> {
+    multiples: &'a [G],
+    window: usize,
+    scalar: G::ScalarField,
+    negative: bool,
+}
+
+/// The sum of the terms with one shared run of doublings (Straus over wNAF digits). Not constant time: for
+/// verification only, where every input is public.
+fn multi_scalar_mul<G: CurveGroup>(terms: &[Term<G>]) -> G {
+    use ark_ec_vrfs::reexports::ark_ff::{BigInteger, PrimeField};
+    // `find_wnaf` is None only for a window outside 2..64.
+    let digits: Vec<Vec<i64>> =
+        terms.iter().map(|t| t.scalar.into_bigint().find_wnaf(t.window).unwrap_or_default()).collect();
+    let mut acc = G::zero();
+    for i in (0..digits.iter().map(Vec::len).max().unwrap_or(0)).rev() {
+        acc.double_in_place();
+        for (term, digits) in terms.iter().zip(&digits) {
+            let digit = digits.get(i).copied().unwrap_or(0);
+            if digit == 0 {
+                continue;
+            }
+            let multiple = &term.multiples[(digit.unsigned_abs() as usize) >> 1];
+            if (digit > 0) != term.negative {
+                acc += multiple;
+            } else {
+                acc -= multiple;
+            }
+        }
     }
-    r.serialize_uncompressed(&mut proof[..64]).ok()?;
-    proof[64..].copy_from_slice(bytes.get(64..96)?);
-    let proof = ThinProof::deserialize_uncompressed_unchecked(&proof[..]).ok()?;
-    Some(ThinVrfSignature { output, proof })
+    acc
+}
+
+/// Fewest points worth a thread of their own in [`batch_msm`]: below this the run of doublings each thread
+/// repeats costs more than the thread saves.
+const MSM_MIN_CHUNK: usize = 8;
+
+/// `sum(scalars[i] * bases[i])` for the multi-scalar multiplications of a ticket batch, a few dozen to a few
+/// hundred points. Equal bases are merged first (a batch repeats the ring's fixed commitments and the VRF input
+/// in every ticket); the rest is split over the current rayon pool, each part one [`multi_scalar_mul`].
+/// arkworks 0.6's own multiplication gains nothing from threads at these sizes.
+fn batch_msm<G: CurveGroup>(bases: &[G::Affine], scalars: &[G::ScalarField]) -> G {
+    use rayon::prelude::*;
+    let mut merged: Vec<(G::Affine, G::ScalarField)> = Vec::with_capacity(bases.len());
+    let mut seen: HashMap<G::Affine, usize> = HashMap::with_capacity(bases.len());
+    for (base, scalar) in bases.iter().zip(scalars) {
+        match seen.entry(*base) {
+            std::collections::hash_map::Entry::Occupied(at) => merged[*at.get()].1 += scalar,
+            std::collections::hash_map::Entry::Vacant(free) => {
+                free.insert(merged.len());
+                merged.push((*base, *scalar));
+            },
+        }
+    }
+    let parts = rayon::current_num_threads().min(merged.len() / MSM_MIN_CHUNK).max(1);
+    merged
+        .par_chunks(merged.len().div_ceil(parts).max(1))
+        .map(|part| {
+            let tables: Vec<Vec<G>> = part.iter().map(|(base, _)| odd_multiples(base, POINT_WINDOW)).collect();
+            let terms: Vec<Term<G>> = part
+                .iter()
+                .zip(&tables)
+                .map(|((_, scalar), multiples)| Term { multiples, window: POINT_WINDOW, scalar: *scalar, negative: false })
+                .collect();
+            multi_scalar_mul(&terms)
+        })
+        .reduce(G::zero, |a, b| a + b)
+}
+
+/// The Thin VRF check of `thin::Proof::verify` for one I/O pair: the identity checks, then
+/// `s*z0*G - c*z0*Y + s*z1*I - c*z1*O == R` with the challenge and scalars ark-vrf computes. ark-vrf sums the
+/// four terms over a 16-entry table it normalises per signature; here each point has a wNAF table, the
+/// generator's built once. Every point must be in the prime-order subgroup, as for ark-vrf.
+fn thin_check(public: &BanderPublic, io: IoPair<BandersnatchSha512Ell2>, aux: &[u8], proof: &ThinProof) -> bool {
+    // A proof binds nothing to an identity key, and an identity input or output is satisfied by every key.
+    if public.into_affine().is_zero() || io.input.into_affine().is_zero() || io.output.into_affine().is_zero() {
+        return false;
+    }
+    let (c, zs) = proof.challenge_and_scalars(io, aux, public);
+    let [z0, z1] = zs[..] else { return false };
+    let s = proof.s();
+    let (key, input, output) = (
+        odd_multiples(&public.into_affine(), POINT_WINDOW),
+        odd_multiples(&io.input.into_affine(), POINT_WINDOW),
+        odd_multiples(&io.output.into_affine(), POINT_WINDOW),
+    );
+    let sum = multi_scalar_mul(&[
+        Term { multiples: generator_multiples(), window: GENERATOR_WINDOW, scalar: s * z0, negative: false },
+        Term { multiples: &key, window: POINT_WINDOW, scalar: c * z0, negative: true },
+        Term { multiples: &input, window: POINT_WINDOW, scalar: s * z1, negative: false },
+        Term { multiples: &output, window: POINT_WINDOW, scalar: c * z1, negative: true },
+    ]);
+    sum == proof.r().into_group()
 }
 
 /// Seal and entropy source of one block, with room for a second block.
 const VERIFY_POOLS: usize = 4;
 
-/// One-thread rayon pools for [`thin_verify_signature`]. Called outside a pool, arkworks' `parallel` feature
-/// spreads the verifier's batch normalisation over the global pool, which doubles its cost. Empty if no thread
-/// could be started.
+/// One-thread rayon pools: the side threads of [`thin_verify_signature`]. Empty if no thread could be started.
 fn verify_pools() -> &'static [Mutex<rayon::ThreadPool>] {
     static POOLS: OnceLock<Vec<Mutex<rayon::ThreadPool>>> = OnceLock::new();
     POOLS.get_or_init(|| {
@@ -746,14 +863,67 @@ fn with_verify_pool<T>(job: impl FnOnce(Option<&rayon::ThreadPool>) -> T) -> T {
     job(Some(&lock(&pools[turn])))
 }
 
+/// Runs `here` on this thread while a thread of `pool` starts on `first` and then `second`. Once `here` is done
+/// this thread takes whichever of the two the pool thread has not started, `second` first, and waits for the
+/// rest: a pool thread that is slow to wake costs nothing, and one that is awake halves the wait. A panic in
+/// either job is raised here.
+fn alongside<A, B, C>(
+    pool: &rayon::ThreadPool,
+    first: impl FnOnce() -> A + Send + 'static,
+    second: impl FnOnce() -> B + Send + 'static,
+    here: impl FnOnce() -> C,
+) -> (A, B, C)
+where
+    A: Send + 'static,
+    B: Send + 'static,
+{
+    use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+    enum Done<A, B> {
+        First(std::thread::Result<A>),
+        Second(std::thread::Result<B>),
+    }
+    let jobs = Arc::new((Mutex::new(Some(first)), Mutex::new(Some(second))));
+    let (sender, done) = std::sync::mpsc::sync_channel(2);
+    let theirs = Arc::clone(&jobs);
+    pool.spawn(move || {
+        // Taken out before it runs, so a job is never run twice and the lock is not held while it runs.
+        let job = lock(&theirs.0).take();
+        if let Some(job) = job {
+            let _ = sender.send(Done::First(catch_unwind(AssertUnwindSafe(job))));
+        }
+        let job = lock(&theirs.1).take();
+        if let Some(job) = job {
+            let _ = sender.send(Done::Second(catch_unwind(AssertUnwindSafe(job))));
+        }
+    });
+    let c = here();
+    let job = lock(&jobs.1).take();
+    let mut b = job.map(|job| job());
+    let job = lock(&jobs.0).take();
+    let mut a = job.map(|job| job());
+    while a.is_none() || b.is_none() {
+        // The pool thread took the missing job, so its result is sent unless the thread is gone.
+        match done.recv() {
+            Ok(Done::First(Ok(value))) => a = Some(value),
+            Ok(Done::Second(Ok(value))) => b = Some(value),
+            Ok(Done::First(Err(panic))) | Ok(Done::Second(Err(panic))) => resume_unwind(panic),
+            Err(_) => panic!("a verification job was dropped"),
+        }
+    }
+    match (a, b) {
+        (Some(a), Some(b)) => (a, b, c),
+        _ => unreachable!("both jobs are done"),
+    }
+}
+
 /// Error messages of the JNI entry.
 const BAD_SIGNATURE: &str = "Failed to deserialize signature";
 const BAD_INPUT: &str = "Failed to hash the VRF input to the curve";
 const BAD_PROOF: &str = "Bandersnatch signature verification failed";
 
-/// Verifies the Thin VRF signature `sig` by `public` and returns the output point. With `on_caller` the calling
-/// thread decodes and hashes to the curve; otherwise a pool thread decodes while the caller hashes. The
-/// verification equation runs on a pool thread either way.
+/// Verifies the Thin VRF signature `sig` by `public` and returns the output point: the same answer as ark-vrf's
+/// checked decoder followed by `verify_thin`. With `on_caller` everything runs on the calling thread; otherwise
+/// a pool thread decodes the two points while the caller hashes to the curve.
 fn thin_verify_signature(
     public: &BanderPublic,
     input_data: &[u8],
@@ -761,43 +931,34 @@ fn thin_verify_signature(
     sig: &[u8],
     on_caller: bool,
 ) -> Result<BanderOutput, &'static str> {
-    let verify = |sig: &ThinVrfSignature, input: BanderInput| {
-        let io = VrfIo { input, output: sig.output };
-        public.verify_thin(io, aux, &sig.proof).map_err(|_| BAD_PROOF)
+    let (output_bytes, r_bytes, s) = split_thin_signature(sig).ok_or(BAD_SIGNATURE)?;
+    let on_this_thread = || {
+        // Decoded first, so a malformed signature costs no hashing to the curve.
+        let output = decode_output(&output_bytes);
+        let r = output.and_then(|_| decode_nonce_commitment(&r_bytes));
+        let input = r.and_then(|_| input_point(input_data));
+        (output, r, input)
     };
-    if on_caller {
-        let sig = decode_thin_signature(sig).ok_or(BAD_SIGNATURE)?;
-        let input = input_point(input_data).ok_or(BAD_INPUT)?;
+    let (output, r, input) = if on_caller {
+        on_this_thread()
+    } else {
         with_verify_pool(|pool| match pool {
-            Some(pool) => pool.install(|| verify(&sig, input)),
-            None => verify(&sig, input),
-        })?;
-        return Ok(sig.output);
+            Some(pool) => alongside(
+                pool,
+                move || decode_output(&output_bytes),
+                move || decode_nonce_commitment(&r_bytes),
+                || input_point(input_data),
+            ),
+            None => on_this_thread(),
+        })
+    };
+    let (output, r) = (output.ok_or(BAD_SIGNATURE)?, r.ok_or(BAD_SIGNATURE)?);
+    let io = IoPair { input: input.ok_or(BAD_INPUT)?, output };
+    if thin_check(public, io, aux, &ThinProof::from_parts_unchecked(r, s)) {
+        Ok(output)
+    } else {
+        Err(BAD_PROOF)
     }
-    with_verify_pool(|pool| {
-        let Some(pool) = pool else {
-            let sig = decode_thin_signature(sig).ok_or(BAD_SIGNATURE)?;
-            let input = input_point(input_data).ok_or(BAD_INPUT)?;
-            return verify(&sig, input).map(|_| sig.output);
-        };
-        // The scope waits for the decoding job, so the borrowed signature bytes outlive it.
-        let (input, decoded) = pool.in_place_scope(|scope| {
-            let (sender, decoded) = std::sync::mpsc::sync_channel(1);
-            scope.spawn(move |_| {
-                let _ = sender.send(std::panic::catch_unwind(|| decode_thin_signature(sig)));
-            });
-            let input = input_point(input_data);
-            (input, decoded.recv())
-        });
-        let sig = match decoded {
-            Ok(Ok(sig)) => sig.ok_or(BAD_SIGNATURE)?,
-            Ok(Err(panic)) => std::panic::resume_unwind(panic),
-            Err(_) => panic!("the signature decoding job was dropped"),
-        };
-        let input = input.ok_or(BAD_INPUT)?;
-        pool.install(|| verify(&sig, input))?;
-        Ok(sig.output)
-    })
 }
 
 /// Y(o): the first 32 bytes of the output hash.
@@ -909,7 +1070,7 @@ pub extern "system" fn Java_io_forge_jam_vrfs_BandersnatchWrapper_publicFromSecr
         Err(_) => return return_error_local(&mut env, "Failed to deserialize secret key"),
     };
 
-    let public = secret.public();
+    let public = secret.public_key();
 
     let mut buf = Vec::new();
     if public.serialize_compressed(&mut buf).is_err() {
@@ -958,7 +1119,7 @@ pub extern "system" fn Java_io_forge_jam_vrfs_BandersnatchWrapper_thinVrfSign(
         Err(_) => return return_error_local(&mut env, "Failed to deserialize secret key"),
     };
 
-    let io = secret.vrf_io(vrf_input_point(&vrf_input_data));
+    let io = secret.io_pair(vrf_input_point(&vrf_input_data));
     let proof = secret.prove_thin(io, &aux);
 
     let signature = ThinVrfSignature { output: io.output, proof };
@@ -1225,11 +1386,11 @@ mod tests {
     fn checked_public_caches_valid_keys_and_rejects_bad_ones() {
         let secret = BanderSecret::from_seed([7u8; 32]);
         let mut bytes = Vec::new();
-        secret.public().serialize_compressed(&mut bytes).unwrap();
+        secret.public_key().serialize_compressed(&mut bytes).unwrap();
         let first = checked_public(&bytes).expect("valid key");
         let again = checked_public(&bytes).expect("cached key");
         assert_eq!(first, again);
-        assert_eq!(first, secret.public());
+        assert_eq!(first, secret.public_key());
 
         // Not a point on the curve, and the wrong length: rejected every time, never cached.
         let bad = [0xffu8; 32];
@@ -1263,7 +1424,7 @@ mod tests {
         assert!(in_prime_subgroup(&identity));
         assert!(!in_prime_subgroup(&order_two));
         for i in 0..200u8 {
-            let p = BanderSecret::from_seed([i; 32]).public().point();
+            let p = BanderSecret::from_seed([i; 32]).public_key().into_affine();
             assert!(in_prime_subgroup(&p));
             assert!(!in_prime_subgroup(&(p + order_two).into_affine()));
         }
@@ -1272,7 +1433,7 @@ mod tests {
     /// The reference: ark-vrf's checked decoder and verifier.
     fn library_verify(public: &BanderPublic, input_data: &[u8], aux: &[u8], sig: &[u8]) -> Option<BanderOutput> {
         let sig = ThinVrfSignature::deserialize_compressed(sig).ok()?;
-        let io = VrfIo { input: BanderInput::new(input_data).ok()?, output: sig.output };
+        let io = IoPair { input: BanderInput::new(input_data).ok()?, output: sig.output };
         public.verify_thin(io, aux, &sig.proof).ok().map(|_| sig.output)
     }
 
@@ -1285,7 +1446,7 @@ mod tests {
     #[test]
     fn thin_verify_signature_agrees_with_ark_vrf_on_signature_bytes() {
         use ark_ec_vrfs::reexports::ark_ec::CurveGroup;
-        use ark_ec_vrfs::reexports::ark_ff::One;
+        use ark_ec_vrfs::reexports::ark_ff::{BigInteger, One, PrimeField};
         use rand_chacha::rand_core::{RngCore, SeedableRng};
         let mut rng = rand_chacha::ChaCha20Rng::from_seed([11u8; 32]);
         let identity = point_bytes(&BanderAffine::zero());
@@ -1297,7 +1458,7 @@ mod tests {
             let data = [b"jam_fallback_seal".as_slice(), &[i; 32]].concat();
             let other_data = [b"jam_entropy".as_slice(), &[i; 32]].concat();
             let aux = vec![i; i as usize * 5];
-            let io = secret.vrf_io(vrf_input_point(&data));
+            let io = secret.io_pair(vrf_input_point(&data));
             let mut good = Vec::new();
             ThinVrfSignature { output: io.output, proof: secret.prove_thin(io, &aux) }.serialize_compressed(&mut good).unwrap();
             assert_eq!(good.len(), 96);
@@ -1306,7 +1467,7 @@ mod tests {
             // Trailing bytes are ignored.
             candidates.push([good.as_slice(), &[1, 2, 3]].concat());
             // Another signer's output with this proof, and the reverse.
-            let foreign = other.vrf_io(vrf_input_point(&data));
+            let foreign = other.io_pair(vrf_input_point(&data));
             let mut foreign_sig = Vec::new();
             ThinVrfSignature { output: foreign.output, proof: other.prove_thin(foreign, &aux) }
                 .serialize_compressed(&mut foreign_sig)
@@ -1315,7 +1476,7 @@ mod tests {
             candidates.push([&good[..32], &foreign_sig[32..]].concat());
             // Each point as the identity, a non-canonical identity, the point of order 2, itself moved out of the
             // subgroup, with its sign flipped, and as an out-of-range `y`.
-            let good_output = io.output.point();
+            let good_output = io.output.into_affine();
             let good_r = BanderAffine::deserialize_compressed(&good[32..64]).unwrap();
             for (at, point) in [(0, good_output), (32, good_r)] {
                 let mut signed_identity = identity.clone();
@@ -1337,11 +1498,26 @@ mod tests {
                     candidates.push(bad);
                 }
             }
-            // Every byte flipped once.
-            for at in 0..96 {
+            // The group order, one more, and this response with the group order added: the same residue, not
+            // the canonical encoding.
+            let order = BanderScalar::MODULUS;
+            let mut order_plus_one = order;
+            order_plus_one.add_with_carry(&1u64.into());
+            let mut same_residue = BanderScalar::deserialize_compressed(&good[64..]).unwrap().into_bigint();
+            same_residue.add_with_carry(&order);
+            for scalar in [order, order_plus_one, same_residue] {
                 let mut bad = good.clone();
-                bad[at] ^= 1 << (rng.next_u32() % 8);
+                bad[64..].copy_from_slice(&scalar.to_bytes_le());
                 candidates.push(bad);
+            }
+            // Every bit of the first signer's signature flipped, and one bit of every byte of the others'.
+            for at in 0..96 {
+                let bits = if i == 0 { (0..8).collect() } else { vec![rng.next_u32() % 8] };
+                for bit in bits {
+                    let mut bad = good.clone();
+                    bad[at] ^= 1 << bit;
+                    candidates.push(bad);
+                }
             }
             for _ in 0..40 {
                 let mut random = vec![0u8; 96];
@@ -1369,7 +1545,7 @@ mod tests {
                     assert_eq!(a[..], sig[..96]);
                     decoded += 1;
                 }
-                for public in [secret.public(), other.public()] {
+                for public in [secret.public_key(), other.public_key()] {
                     for (d, ad) in [(&data, &aux), (&other_data, &aux), (&data, &other_data)] {
                         let expected = library_verify(&public, d, ad, sig);
                         let got = thin_verify_signature(&public, d, ad, sig, false).ok();
@@ -1387,16 +1563,233 @@ mod tests {
         assert!(decoded > 24 * 40, "{decoded} decoded");
     }
 
+    fn random_scalar(rng: &mut rand_chacha::ChaCha20Rng) -> BanderScalar {
+        use ark_ec_vrfs::reexports::ark_ff::PrimeField;
+        use rand_chacha::rand_core::RngCore;
+        let mut bytes = [0u8; 64];
+        rng.fill_bytes(&mut bytes);
+        BanderScalar::from_le_bytes_mod_order(&bytes)
+    }
+
+    #[test]
+    fn multi_scalar_mul_matches_plain_multiplications() {
+        use ark_ec_vrfs::reexports::ark_ff::One;
+        use ark_ec_vrfs::Suite;
+        use rand_chacha::rand_core::SeedableRng;
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([5u8; 32]);
+        let mut points = vec![BandersnatchSha512Ell2::GENERATOR];
+        points.extend((0..3u8).map(|i| BanderSecret::from_seed([i + 30; 32]).public_key().into_affine()));
+        let window = |i: usize| if i == 0 { GENERATOR_WINDOW } else { POINT_WINDOW };
+        let tables: Vec<_> = points.iter().enumerate().map(|(i, p)| odd_multiples(p, window(i))).collect();
+        let edge = [BanderScalar::zero(), BanderScalar::one(), -BanderScalar::one(), BanderScalar::from(u128::MAX)];
+        for round in 0..300usize {
+            let terms: Vec<Term<BanderProjective>> = (0..4)
+                .map(|i| Term {
+                    multiples: if i == 0 { generator_multiples() } else { &tables[i] },
+                    window: window(i),
+                    scalar: if round < 64 { edge[(round >> (2 * (i % 3))) % 4] } else { random_scalar(&mut rng) },
+                    negative: (round >> i) & 1 == 1,
+                })
+                .collect();
+            for count in 0..=4 {
+                let expected: BanderProjective = terms[..count]
+                    .iter()
+                    .zip(&points)
+                    .map(|(t, p)| if t.negative { -(*p * t.scalar) } else { *p * t.scalar })
+                    .sum();
+                assert_eq!(multi_scalar_mul(&terms[..count]), expected, "round {round}, {count} terms");
+            }
+        }
+    }
+
+    #[test]
+    fn batch_msm_matches_arkworks_on_both_curves() {
+        use ark_ec_vrfs::reexports::ark_ec::{pairing::Pairing, VariableBaseMSM};
+        use ark_ec_vrfs::reexports::ark_ff::{One, UniformRand};
+        use rand_chacha::rand_core::{RngCore, SeedableRng};
+        type E = <BandersnatchSha512Ell2 as ark_ec_vrfs::ring::RingSuite>::Pairing;
+        type G1 = <E as Pairing>::G1;
+        fn check<G: CurveGroup + VariableBaseMSM>(rng: &mut rand_chacha::ChaCha20Rng, pool: &rayon::ThreadPool) {
+            let distinct: Vec<G::Affine> = (0..40).map(|_| G::rand(rng).into_affine()).collect();
+            let edge = [G::ScalarField::zero(), G::ScalarField::one(), -G::ScalarField::one()];
+            // Every size around the point where a second thread is taken, and the sizes of a batch.
+            for n in (0..=40).chain([82, 116, 209]) {
+                for round in 0..3 {
+                    // Bases drawn with repeats, the identity among them; scalars random and at the edges.
+                    let bases: Vec<G::Affine> = (0..n)
+                        .map(|_| match rng.next_u32() % 12 {
+                            0 => G::Affine::zero(),
+                            pick => distinct[(pick as usize * 7 + round) % if round == 0 { 40 } else { 9 }],
+                        })
+                        .collect();
+                    let scalars: Vec<G::ScalarField> = (0..n)
+                        .map(|_| match rng.next_u32() % 8 {
+                            pick @ 0..=2 => edge[pick as usize],
+                            _ => G::ScalarField::rand(rng),
+                        })
+                        .collect();
+                    let expected = G::msm_unchecked(&bases, &scalars);
+                    assert_eq!(batch_msm::<G>(&bases, &scalars), expected, "{n} points, round {round}");
+                    assert_eq!(pool.install(|| batch_msm::<G>(&bases, &scalars)), expected, "{n} points, one thread");
+                    // Opposite scalars on one base cancel when its entries are merged.
+                    if n >= 2 {
+                        let mut bases = bases.clone();
+                        let mut scalars = scalars.clone();
+                        bases[n - 1] = bases[0];
+                        scalars[n - 1] = -scalars[0];
+                        assert_eq!(batch_msm::<G>(&bases, &scalars), G::msm_unchecked(&bases, &scalars));
+                    }
+                }
+            }
+        }
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([17u8; 32]);
+        let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        check::<BanderProjective>(&mut rng, &one);
+        check::<G1>(&mut rng, &one);
+    }
+
+    /// The Thin equation with one multiplication per term, without the identity checks.
+    fn plain_equation(public: &BanderPublic, io: IoPair<BandersnatchSha512Ell2>, aux: &[u8], proof: &ThinProof) -> bool {
+        use ark_ec_vrfs::Suite;
+        let (c, zs) = proof.challenge_and_scalars(io, aux, public);
+        let s = proof.s();
+        let schnorr = BandersnatchSha512Ell2::GENERATOR * s - public.into_affine() * c;
+        let pair = io.input.into_affine() * s - io.output.into_affine() * c;
+        schnorr * zs[0] + pair * zs[1] == proof.r().into_group()
+    }
+
+    #[test]
+    fn thin_check_agrees_with_ark_vrf_on_decoded_values() {
+        use ark_ec_vrfs::reexports::ark_ec::CurveGroup;
+        use ark_ec_vrfs::reexports::ark_ff::One;
+        use ark_ec_vrfs::Suite;
+        use rand_chacha::rand_core::SeedableRng;
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([13u8; 32]);
+        let generator = BandersnatchSha512Ell2::GENERATOR;
+        let identity = BanderAffine::zero();
+        let (mut accepted, mut refused_with_the_equation_holding) = (0, 0);
+        let mut same = |public: &BanderPublic, io: IoPair<BandersnatchSha512Ell2>, aux: &[u8], proof: &ThinProof| {
+            let expected = public.verify_thin(io, aux, proof).is_ok();
+            assert_eq!(thin_check(public, io, aux, proof), expected);
+            let holds = plain_equation(public, io, aux, proof);
+            let has_identity = [public.into_affine(), io.input.into_affine(), io.output.into_affine()].iter().any(|p| p.is_zero());
+            assert_eq!(expected, holds && !has_identity);
+            if expected { accepted += 1 }
+            if holds && !expected { refused_with_the_equation_holding += 1 }
+            expected
+        };
+        for i in 0..32u8 {
+            let secret = BanderSecret::from_seed([i.wrapping_add(60); 32]);
+            let other = BanderSecret::from_seed([i.wrapping_add(120); 32]);
+            let input = vrf_input_point(&[b"jam_entropy".as_slice(), &[i; 32]].concat());
+            let other_input = vrf_input_point(&[b"jam_ticket_seal".as_slice(), &[i; 33]].concat());
+            let aux = vec![i; i as usize * 7];
+            let io = secret.io_pair(input);
+            let proof = secret.prove_thin(io, &aux);
+            let public = secret.public_key();
+            assert!(same(&public, io, &aux, &proof));
+
+            // Another key, input, output and additional data.
+            assert!(!same(&other.public_key(), io, &aux, &proof));
+            assert!(!same(&public, secret.io_pair(other_input), &aux, &proof));
+            assert!(!same(&public, IoPair { input, output: other.output(input) }, &aux, &proof));
+            assert!(!same(&public, io, b"other additional data", &proof));
+            // Another response and another nonce commitment, the identity among them.
+            let (r, s) = (proof.r(), proof.s());
+            for response in [s + BanderScalar::one(), -s, BanderScalar::zero(), random_scalar(&mut rng)] {
+                assert!(!same(&public, io, &aux, &ThinProof::from_parts_unchecked(r, response)));
+            }
+            for commitment in [(r + generator).into_affine(), (-r.into_group()).into_affine(), identity, generator] {
+                assert!(!same(&public, io, &aux, &ThinProof::from_parts_unchecked(commitment, s)));
+            }
+
+            // The key of the zero secret is the identity, and so is its output: its proofs satisfy the equation
+            // and are refused for the key and for the output.
+            let zero = BanderSecret::from_scalar(BanderScalar::zero());
+            let zero_io = zero.io_pair(input);
+            assert!(zero.public_key().into_affine().is_zero() && zero_io.output.into_affine().is_zero());
+            let zero_proof = zero.prove_thin(zero_io, &aux);
+            assert!(plain_equation(&zero.public_key(), zero_io, &aux, &zero_proof));
+            assert!(!same(&zero.public_key(), zero_io, &aux, &zero_proof));
+
+            // An identity output in a real pair. ark-vrf builds an input only by hashing, never the identity, and
+            // an identity output only through its unchecked decoder.
+            let mut identity_bytes = Vec::new();
+            identity.serialize_compressed(&mut identity_bytes).unwrap();
+            let no_output = BanderOutput::deserialize_compressed_unchecked(&identity_bytes[..]).unwrap();
+            assert!(!same(&public, IoPair { input, output: no_output }, &aux, &proof));
+        }
+        assert_eq!((accepted, refused_with_the_equation_holding), (32, 32));
+    }
+
+    #[test]
+    fn alongside_runs_each_job_once_on_whichever_thread_is_free() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let runs = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+        for round in 0..300usize {
+            let (first, second) = (Arc::clone(&runs), Arc::clone(&runs));
+            let got = alongside(
+                &pool,
+                move || { first.0.fetch_add(1, Ordering::SeqCst); round + 1 },
+                move || { second.1.fetch_add(1, Ordering::SeqCst); round + 2 },
+                // Long enough, in some rounds, for the pool thread to take one job or both.
+                || { std::thread::sleep(Duration::from_micros((round % 4) as u64 * 40)); round + 3 },
+            );
+            assert_eq!(got, (round + 1, round + 2, round + 3));
+        }
+        // A job the caller took is left for the pool thread as nothing to do; wait for the last of those.
+        pool.install(|| ());
+        assert_eq!((runs.0.load(Ordering::SeqCst), runs.1.load(Ordering::SeqCst)), (300, 300));
+
+        // With the pool thread held up, the caller does both jobs and does not wait for it.
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        pool.spawn(move || { let _ = held.recv(); });
+        let me = std::thread::current().id();
+        let (a, b, ()) = alongside(&pool, || std::thread::current().id(), || std::thread::current().id(), || ());
+        assert_eq!((a, b), (me, me));
+        release.send(()).unwrap();
+
+        // A panic in either job on the pool thread, in either job on the caller, and in the caller's own work,
+        // reaches the caller; none of them hangs, and the pool works afterwards.
+        for on_pool in [true, false] {
+            for which in 0..3 {
+                let (release, held) = std::sync::mpsc::channel::<()>();
+                if !on_pool {
+                    pool.spawn(move || { let _ = held.recv(); });
+                }
+                let outcome = catch_unwind(AssertUnwindSafe(|| {
+                    alongside(
+                        &pool,
+                        move || if which == 0 { panic!("first job") },
+                        move || if which == 1 { panic!("second job") },
+                        || {
+                            if on_pool {
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                            if which == 2 { panic!("caller's work") }
+                        },
+                    )
+                }));
+                assert!(outcome.is_err(), "panic {which}, on the pool thread: {on_pool}");
+                drop(release);
+            }
+        }
+        assert_eq!(alongside(&pool, || 1, || 2, || 3), (1, 2, 3));
+    }
+
     #[test]
     fn thin_verify_signature_is_safe_from_many_threads() {
         let cases: Vec<_> = (0..16u8)
             .map(|i| {
                 let secret = BanderSecret::from_seed([i.wrapping_add(100); 32]);
                 let data = [b"jam_entropy".as_slice(), &[i; 32]].concat();
-                let io = secret.vrf_io(vrf_input_point(&data));
+                let io = secret.io_pair(vrf_input_point(&data));
                 let mut sig = Vec::new();
                 ThinVrfSignature { output: io.output, proof: secret.prove_thin(io, [i]) }.serialize_compressed(&mut sig).unwrap();
-                (secret.public(), data, sig, io.output)
+                (secret.public_key(), data, sig, io.output)
             })
             .collect();
         std::thread::scope(|scope| {
@@ -1427,10 +1820,10 @@ mod tests {
                 let secret = BanderSecret::from_seed([i as u8; 32]);
                 let data = [b"jam_fallback_seal".as_slice(), &[i as u8; 32]].concat();
                 let aux = vec![i as u8; 600];
-                let io = secret.vrf_io(vrf_input_point(&data));
+                let io = secret.io_pair(vrf_input_point(&data));
                 let mut sig = Vec::new();
                 ThinVrfSignature { output: io.output, proof: secret.prove_thin(io, &aux) }.serialize_compressed(&mut sig).unwrap();
-                (secret.public(), data, aux, sig)
+                (secret.public_key(), data, aux, sig)
             })
             .collect();
         let time = |name: &str, f: &dyn Fn(&(BanderPublic, Vec<u8>, Vec<u8>, Vec<u8>))| {
@@ -1454,7 +1847,7 @@ mod tests {
             .iter()
             .map(|(p, d, a, s)| {
                 let sig = ThinVrfSignature::deserialize_compressed(&s[..]).unwrap();
-                (*p, VrfIo { input: BanderInput::new(d).unwrap(), output: sig.output }, a.clone(), sig.proof)
+                (*p, IoPair { input: BanderInput::new(d).unwrap(), output: sig.output }, a.clone(), sig.proof)
             })
             .collect();
         let rounds = 20;
@@ -1465,6 +1858,20 @@ mod tests {
             }
         }
         println!("verify_thin on decoded values: {:.1} us", start.elapsed().as_secs_f64() * 1e6 / (rounds * n) as f64);
+        let start = Instant::now();
+        for _ in 0..rounds {
+            for (p, io, a, proof) in &decoded {
+                assert!(thin_check(p, *io, a, proof));
+            }
+        }
+        println!("thin_check on decoded values: {:.1} us", start.elapsed().as_secs_f64() * 1e6 / (rounds * n) as f64);
+        let start = Instant::now();
+        for _ in 0..rounds {
+            for (p, io, a, proof) in &decoded {
+                std::hint::black_box(proof.challenge_and_scalars(*io, a, p));
+            }
+        }
+        println!("challenge and scalars: {:.1} us", start.elapsed().as_secs_f64() * 1e6 / (rounds * n) as f64);
         let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
         let start = Instant::now();
         for _ in 0..rounds {
@@ -1473,6 +1880,81 @@ mod tests {
             }
         }
         println!("verify_thin in a pool of one thread: {:.1} us", start.elapsed().as_secs_f64() * 1e6 / (rounds * n) as f64);
+    }
+
+    /// One verification after the process has been idle for a while, as a node sees it between blocks: the
+    /// warm loops of `bench_thin_verify` do not show what a sleeping pool thread or a cold cache costs.
+    #[test]
+    #[ignore]
+    fn bench_thin_verify_after_idle() {
+        use std::time::{Duration, Instant};
+        let cases: Vec<_> = (0..48usize)
+            .map(|i| {
+                let secret = BanderSecret::from_seed([i as u8 + 1; 32]);
+                let data = [b"jam_fallback_seal".as_slice(), &[i as u8; 32]].concat();
+                let aux = vec![i as u8; 600];
+                let io = secret.io_pair(vrf_input_point(&data));
+                let mut sig = Vec::new();
+                ThinVrfSignature { output: io.output, proof: secret.prove_thin(io, &aux) }.serialize_compressed(&mut sig).unwrap();
+                (secret.public_key(), data, aux, sig)
+            })
+            .collect();
+        let med = |mut v: Vec<f64>| { v.sort_by(|a, b| a.partial_cmp(b).unwrap()); v[v.len() / 2] };
+        for idle_ms in [0u64, 1, 20, 200, 1000] {
+            let mut line = format!("RESULT idle {idle_ms} ms:");
+            for (name, on_caller) in [("default", false), ("on caller", true)] {
+                let samples: Vec<f64> = cases
+                    .iter()
+                    .take(if idle_ms >= 200 { 12 } else { 48 })
+                    .map(|(p, d, a, s)| {
+                        std::thread::sleep(Duration::from_millis(idle_ms));
+                        let start = Instant::now();
+                        assert!(thin_verify_signature(p, d, a, s, on_caller).is_ok());
+                        start.elapsed().as_secs_f64() * 1e6
+                    })
+                    .collect();
+                line += &format!(" {name} {:.0} us", med(samples));
+            }
+            println!("{line} (medians)");
+        }
+    }
+
+    /// [`batch_msm`] against arkworks' multiplication at the sizes of a 16-ticket batch.
+    #[test]
+    #[ignore]
+    fn bench_batch_msm() {
+        use ark_ec_vrfs::reexports::ark_ec::{pairing::Pairing, VariableBaseMSM};
+        use ark_ec_vrfs::reexports::ark_ff::UniformRand;
+        use rand_chacha::rand_core::SeedableRng;
+        use std::time::Instant;
+        type E = <BandersnatchSha512Ell2 as ark_ec_vrfs::ring::RingSuite>::Pairing;
+        type G1 = <E as Pairing>::G1;
+        type Fr = <E as Pairing>::ScalarField;
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([3u8; 32]);
+        let g1: Vec<<E as Pairing>::G1Affine> = (0..116).map(|_| G1::rand(&mut rng).into_affine()).collect();
+        let fr: Vec<Fr> = (0..116).map(|_| Fr::rand(&mut rng)).collect();
+        let ed: Vec<BanderAffine> = (0..82).map(|_| BanderProjective::rand(&mut rng).into_affine()).collect();
+        let es: Vec<BanderScalar> = (0..82).map(|_| random_scalar(&mut rng)).collect();
+        let med = |mut v: Vec<f64>| { v.sort_by(|a, b| a.partial_cmp(b).unwrap()); v[v.len() / 2] };
+        let time = |f: &dyn Fn()| {
+            f();
+            med((0..31).map(|_| { let t = Instant::now(); f(); t.elapsed().as_secs_f64() * 1e6 }).collect())
+        };
+        let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        for n in [32usize, 116] {
+            println!(
+                "RESULT pairing curve, {n} points: batch_msm {:.0} us, on one thread {:.0} us, arkworks {:.0} us",
+                time(&|| { let _ = std::hint::black_box(batch_msm::<G1>(&g1[..n], &fr[..n])); }),
+                time(&|| { let _ = std::hint::black_box(one.install(|| batch_msm::<G1>(&g1[..n], &fr[..n]))); }),
+                time(&|| { let _ = std::hint::black_box(G1::msm_unchecked(&g1[..n], &fr[..n])); }),
+            );
+        }
+        println!(
+            "RESULT Bandersnatch, 82 points: batch_msm {:.0} us, on one thread {:.0} us, arkworks {:.0} us",
+            time(&|| { let _ = std::hint::black_box(batch_msm::<BanderProjective>(&ed, &es)); }),
+            time(&|| { let _ = std::hint::black_box(one.install(|| batch_msm::<BanderProjective>(&ed, &es))); }),
+            time(&|| { let _ = std::hint::black_box(BanderProjective::msm_unchecked(&ed, &es)); }),
+        );
     }
 
     /// A ring of `size` keys set up from the SRS the node ships, its commitment, and a signer for each member.
@@ -1487,7 +1969,7 @@ mod tests {
                 BanderSecret::from_seed(seed)
             })
             .collect();
-        let ring: Vec<_> = secrets.iter().map(|s| s.public()).collect();
+        let ring: Vec<_> = secrets.iter().map(|s| s.public_key()).collect();
         let mut commitment = Vec::new();
         Verifier::new(ring.clone(), size as jint).unwrap().commitment.serialize_compressed(&mut commitment).unwrap();
         (commitment, secrets, ring)
@@ -1496,7 +1978,7 @@ mod tests {
     fn ticket_signature(size: usize, secrets: &[BanderSecret], ring: &[BanderPublic], who: usize, entropy: &[u8], attempt: u8) -> Vec<u8> {
         let ctx = ring_context(size as jint).unwrap();
         let prover = ctx.ring_context().ring_prover(ctx.prover_key(ring).unwrap(), who);
-        let io = secrets[who].vrf_io(vrf_input_point(&[b"jam_ticket_seal", entropy, &[attempt]].concat()));
+        let io = secrets[who].io_pair(vrf_input_point(&[b"jam_ticket_seal", entropy, &[attempt]].concat()));
         let proof = secrets[who].prove_ring(io, [], &prover);
         let mut bytes = Vec::new();
         RingVrfSignature { output: io.output, proof }.serialize_compressed(&mut bytes).unwrap();
@@ -1530,7 +2012,7 @@ mod tests {
                     .into_par_iter()
                     .map(|t| {
                         let kc = t.pedersen.key_commitment().into_te().unwrap();
-                        let io = VrfIo { input, output: t.output };
+                        let io = IoPair { input, output: t.output };
                         (
                             ark_ec_vrfs::pedersen::BatchItem::<BandersnatchSha512Ell2>::new(io, [], &t.pedersen),
                             w3f_ring_proof::multi_ring_batch_verifier::BatchItem::new(&*verifier, t.ring, kc),
@@ -1546,22 +2028,28 @@ mod tests {
             let med = |mut v: Vec<f64>| { v.sort_by(|a, b| a.partial_cmp(b).unwrap()); v[v.len() / 2] };
             let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
             let (mut dec, mut prep, mut seq_p, mut seq_r, mut joined, mut whole) = (vec![], vec![], vec![], vec![], vec![], vec![]);
+            let (mut lib_p, mut lib_r) = (vec![], vec![]);
             for _ in 0..25 {
                 let (pb, rb, d, p) = build();
                 dec.push(ms(d)); prep.push(ms(p));
-                let t = Instant::now(); assert!(pb.verify().is_ok()); seq_p.push(ms(t.elapsed()));
-                let t = Instant::now(); assert!(rb.verify()); seq_r.push(ms(t.elapsed()));
+                let t = Instant::now(); assert!(pb.verify().is_ok()); lib_p.push(ms(t.elapsed()));
+                let t = Instant::now(); assert!(rb.verify()); lib_r.push(ms(t.elapsed()));
+                let t = Instant::now(); assert!(pb.verify_with(|b, s| batch_msm(b, s)).is_ok()); seq_p.push(ms(t.elapsed()));
+                let t = Instant::now(); assert!(rb.verify_with(|b, s| batch_msm(b, s))); seq_r.push(ms(t.elapsed()));
                 let (pb, rb, _, _) = build();
                 let t = Instant::now();
-                let (a, b) = rayon::join(|| pb.verify().is_ok(), || rb.verify());
+                let (a, b) = rayon::join(
+                    || pb.verify_with(|b, s| batch_msm(b, s)).is_ok(),
+                    || rb.verify_with(|b, s| batch_msm(b, s)),
+                );
                 assert!(a && b); joined.push(ms(t.elapsed()));
                 let t = Instant::now();
                 Verifier::ring_vrf_verify_batch(&entropy, &vec![0u8; tickets], &sigs.concat(), &commitment, size as jint).unwrap();
                 whole.push(ms(t.elapsed()));
             }
             println!(
-                "RESULT ring={size} tickets={tickets}: decode {:.2} decode+prepare {:.2} pedersen {:.2} ring {:.2} joined {:.2} whole {:.2} ms (medians)",
-                med(dec), med(prep), med(seq_p), med(seq_r), med(joined), med(whole)
+                "RESULT ring={size} tickets={tickets}: decode {:.2} decode+prepare {:.2} pedersen {:.2} (ark msm {:.2}) ring {:.2} (ark msm {:.2}) joined {:.2} whole {:.2} ms (medians)",
+                med(dec), med(prep), med(seq_p), med(lib_p), med(seq_r), med(lib_r), med(joined), med(whole)
             );
         }
     }
@@ -1628,6 +2116,87 @@ mod tests {
             }
         }
         assert!(accepted > 100 && rejected > 100, "{accepted} decoded, {rejected} did not");
+    }
+
+    /// The unchecked decoder of the ring proof accepts one byte string per proof, so the canonical-encoding
+    /// comparison of [`decode_ring_signature`] refuses nothing on its own: it guards against a decoder that
+    /// becomes more lenient upstream. Each pairing-curve point and each scalar is tried with every flag
+    /// pattern, as the identity with stray bits, and with its field's modulus added.
+    #[test]
+    fn ring_proof_parts_have_one_encoding_each() {
+        use ark_ec_vrfs::reexports::ark_ff::{BigInteger, PrimeField};
+        use ark_serialize::{Compress, Validate};
+        type PairingPoint = ark_ec_vrfs::ring::G1Affine<BandersnatchSha512Ell2>;
+        type PairingScalar = <PairingPoint as AffineRepr>::ScalarField;
+        type PairingBase = <PairingPoint as AffineRepr>::BaseField;
+        let size = 6;
+        let (_, secrets, ring) = test_ring(size);
+        let signature = ticket_signature(size, &secrets, &ring, 4, &[5u8; 32], 2);
+        // After the output point and the Pedersen proof: four commitments, seven evaluations, the quotient
+        // commitment, one evaluation and two opening proofs.
+        let good = &signature[32 + 160..];
+        assert_eq!(good.len(), 4 * 48 + 7 * 32 + 48 + 32 + 48 + 48);
+        let points = [0, 48, 96, 144, 416, 496, 544];
+        let scalars = [192, 224, 256, 288, 320, 352, 384, 464];
+        let mut candidates = Vec::new();
+        for at in points {
+            for flags in 0..8u8 {
+                let mut bytes = good.to_vec();
+                bytes[at] = (bytes[at] & 0x1f) | (flags << 5);
+                candidates.push(bytes);
+                // The identity with these flags, alone and with a stray bit at either end.
+                for (first, last) in [(0u8, 0u8), (1, 0), (0, 1)] {
+                    let mut bytes = good.to_vec();
+                    bytes[at..at + 48].fill(0);
+                    bytes[at] = (flags << 5) | first;
+                    bytes[at + 47] = last;
+                    candidates.push(bytes);
+                }
+            }
+            // The same coordinate with the base field's modulus added, where that fits beside the flags.
+            let mut x = [0u8; 48];
+            x.copy_from_slice(&good[at..at + 48]);
+            x[0] &= 0x1f;
+            let mut limbs = [0u64; 6];
+            for (limb, bytes) in limbs.iter_mut().rev().zip(x.chunks(8)) {
+                *limb = u64::from_be_bytes(bytes.try_into().unwrap());
+            }
+            let mut value = <PairingBase as PrimeField>::BigInt::new(limbs);
+            value.add_with_carry(&PairingBase::MODULUS);
+            let wide = value.to_bytes_be();
+            if wide[0] & 0xe0 == 0 {
+                let mut bytes = good.to_vec();
+                bytes[at..at + 48].copy_from_slice(&wide);
+                bytes[at] |= good[at] & 0xe0;
+                candidates.push(bytes);
+            }
+        }
+        for at in scalars {
+            let mut value = PairingScalar::deserialize_compressed(&good[at..at + 32]).unwrap().into_bigint();
+            value.add_with_carry(&PairingScalar::MODULUS);
+            let mut bytes = good.to_vec();
+            bytes[at..at + 32].copy_from_slice(&value.to_bytes_le());
+            candidates.push(bytes);
+            for top in [0x80u8, 0x40, 0xc0] {
+                let mut bytes = good.to_vec();
+                bytes[at + 31] |= top;
+                candidates.push(bytes);
+            }
+        }
+        let (mut decoded, mut refused) = (0, 0);
+        for bytes in &candidates {
+            match RingBareProof::deserialize_with_mode(&bytes[..], Compress::Yes, Validate::No) {
+                Ok(proof) => {
+                    let mut again = Vec::new();
+                    proof.serialize_compressed(&mut again).unwrap();
+                    assert_eq!(&again, bytes, "a second encoding of a ring proof: {}", hex::encode(bytes));
+                    decoded += 1;
+                },
+                Err(_) => refused += 1,
+            }
+        }
+        // Per point: its own encoding, some with the other sign, and the identity; the rest are refused.
+        assert!(decoded >= 2 * points.len() && refused > 20 * points.len(), "{decoded} decoded, {refused} refused");
     }
 
     #[test]

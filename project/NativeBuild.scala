@@ -17,17 +17,23 @@ object NativeBuild {
       .filterNot(_.getAbsolutePath.startsWith(cargoTargetPath))
   }
 
+  /**
+   * @param pathDependencies crates outside `rustProjectDir` that it builds from source (git submodules): their
+   *   sources count for staleness, and a missing one is reported before cargo fails on it
+   */
+
   def cargoLib(
       rustProjectDir: File,
       targetDir: File,
       libName: String,
       displayName: String,
-      isWindows: Boolean
+      isWindows: Boolean,
+      pathDependencies: Seq[File] = Nil
   ): Unit = {
     val targetLib = targetDir / libName
     val sourceLib = rustProjectDir / "target" / "release" / libName
 
-    val sources = cargoSources(rustProjectDir)
+    val sources = (rustProjectDir +: pathDependencies).flatMap(cargoSources)
     val newestSource = if (sources.isEmpty) 0L else sources.map(_.lastModified()).max
     val isStale = !targetLib.exists() || targetLib.lastModified() < newestSource
     val cargoMissing =
@@ -44,6 +50,11 @@ object NativeBuild {
             "built from these sources elsewhere."
         )
     } else if (isStale) {
+      pathDependencies.filterNot(d => (d / "Cargo.toml").exists()).foreach { missing =>
+        sys.error(
+          s"$displayName builds from ${missing.absolutePath}, which is empty: run git submodule update --init --recursive"
+        )
+      }
       val why = if (targetLib.exists()) "out of date" else "missing"
       println(s"Building $displayName for ${targetDir.getName} ($why)...")
       targetDir.mkdirs()

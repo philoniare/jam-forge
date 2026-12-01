@@ -3,6 +3,8 @@ FROM rust:1.97.0-bookworm AS rust-builder
 
 WORKDIR /build
 
+COPY modules/crypto/native/ark-vrf ./ark-vrf
+COPY modules/crypto/native/ring-proof ./ring-proof
 COPY modules/crypto/native/bandersnatch-vrfs-wrapper ./bandersnatch-vrfs-wrapper
 COPY modules/crypto/native/ed25519-zebra-wrapper ./ed25519-zebra-wrapper
 COPY modules/crypto/native/erasure-coding-wrapper ./erasure-coding-wrapper

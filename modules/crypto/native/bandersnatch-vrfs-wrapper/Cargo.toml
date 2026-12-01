@@ -4,15 +4,19 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-ark-ec-vrfs = { package = "ark-vrf", git = "https://github.com/davxy/ark-vrf", tag = "v0.6.0", features = ["bandersnatch", "ring", "parallel"] }
+ark-ec-vrfs = { package = "ark-vrf", path = "../ark-vrf", features = ["bandersnatch", "ring", "parallel"] }
 hex = "0.4.3"
 libc = "0.2.161"
 jni = "0.21.1"
 rayon = "1.10"
-w3f-ring-proof = { version = "=0.0.10", default-features = false }
+w3f-ring-proof = { version = "=0.0.11", default-features = false }
 
 [lib]
 crate-type = ["cdylib"]
 
 [dev-dependencies]
 rand_chacha = "0.3"
+
+[patch.crates-io]
+w3f-ring-proof = { path = "../ring-proof/w3f-ring-proof" }
+w3f-plonk-common = { path = "../ring-proof/w3f-plonk-common" }

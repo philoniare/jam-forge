@@ -205,7 +205,8 @@ lazy val crypto = (project in file("modules/crypto"))
         targetDir = baseDir / "modules" / "crypto" / "native" / "build" / osDirName,
         libName = s"libbandersnatch_vrfs_wrapper.$libSuffix",
         displayName = "Native library",
-        isWindows = osName.contains("win")
+        isWindows = osName.contains("win"),
+        pathDependencies = Seq("ark-vrf", "ring-proof").map(baseDir / "modules" / "crypto" / "native" / _)
       )
     },
     // Ed25519-Zebra native library build task

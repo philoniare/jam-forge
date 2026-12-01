@@ -522,8 +522,7 @@ class TracesTest extends AnyFunSuite with Matchers:
           step.postState.stateRoot shouldBe step.preState.stateRoot withClue
             s"$traceName step $stepName rejected ($rejected) but a state change was expected"
 
-  // These traces carry preimages, whose extrinsic-hash term is (E_4(s), H(d))
-  for traceName <- Seq("preimages", "preimages_light", "fuzzy", "fuzzy_light") do
+  for traceName <- Seq("fallback", "safrole", "storage", "storage_light", "preimages", "preimages_light", "fuzzy", "fuzzy_light") do
     test(s"$traceName trace: full block import matches every post-state root") {
       assertFullImport(traceName)
     }

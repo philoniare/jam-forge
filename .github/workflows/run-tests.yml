@@ -47,6 +47,10 @@ jobs:
             -   name: Set up Rust
                 uses: dtolnay/rust-toolchain@stable
 
+            -   name: Run Bandersnatch wrapper tests
+                working-directory: modules/crypto/native/bandersnatch-vrfs-wrapper
+                run: cargo test --release --locked
+
             -   name: Run tests with coverage
                 run: sbt -Djam.test.strict=true -Djam.fuzz.requireCorpus=true clean coverage test coverageAggregate
 

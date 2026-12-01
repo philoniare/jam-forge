@@ -6,7 +6,8 @@
 	url = https://github.com/jam-conformance/jam-test-vectors
 [submodule "modules/crypto/native/ark-vrf"]
 	path = modules/crypto/native/ark-vrf
-	url = https://github.com/davxy/ark-vrf
+	url = https://github.com/philoniare/ark-vrf.git
+	branch = jam-forge/v0.7.0
 [submodule "jam-conformance"]
 	path = jam-conformance
 	url = https://github.com/jam-conformance/jam-fuzzing
@@ -14,3 +15,7 @@
 [submodule "jam-crypto"]
 	path = jam-crypto
 	url = https://github.com/jam-conformance/jam-crypto
+[submodule "modules/crypto/native/ring-proof"]
+	path = modules/crypto/native/ring-proof
+	url = https://github.com/philoniare/ring-proof.git
+	branch = jam-forge/0.0.11
