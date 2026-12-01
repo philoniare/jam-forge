@@ -59,7 +59,7 @@ class TestnetJoinSpec extends AnyFunSuite with Matchers with NodeFixture:
     an[IllegalArgumentException] should be thrownBy ChainSpec.fromJson(noValidators)
   }
 
-  test("a node 70 blocks behind catches up, and follows a peer's finality only when told how many peers to trust") {
+  test("a node more blocks behind than one request carries catches up, and follows a peer's finality only when told how many peers to trust") {
     val genesis = loadGenesis().getOrElse(cancel("dev genesis not available"))
     val spec = ChainSpec(
       id = "join-devnet",
@@ -70,36 +70,40 @@ class TestnetJoinSpec extends AnyFunSuite with Matchers with NodeFixture:
       bootnodes = Nil
     )
     val dirs = List.fill(5)(Files.createTempDirectory("jam-join"))
+    // Requests of 8 blocks rather than 64, so that a chain of 26 is already longer than one request. 26 slots also reach
+    // the third epoch, where the authoring node forgets the tickets it made two epochs before.
+    val timings = NodeTimings(maxBlocksPerRequest = 8)
+    def config(dir: java.nio.file.Path) = NodeConfig(dataDir = dir, slotTicking = false, timings = timings)
     var nodes: List[JamNode] = Nil
     try
-      val ahead = new JamNode(spec, NodeConfig(dataDir = dirs(0), slotTicking = false)).start()
+      val ahead = new JamNode(spec, config(dirs(0))).start()
       nodes = List(ahead)
       ahead.enableAuthoring((0 until 6).map(ValidatorKeySet.dev))
-      // More blocks than one block request carries, so the tip's 64 predecessors do not reach genesis.
-      for slot <- 1 to 70 do ahead.authorSlot(slot.toLong).isDefined shouldBe true
-      ahead.chain.finalize(ahead.chain.ancestorAtHeight(ahead.chain.best.hash, 65).get).isRight shouldBe true
+      // More blocks than one block request carries, so the tip's 8 predecessors do not reach genesis.
+      for slot <- 1 to 26 do ahead.authorSlot(slot.toLong).isDefined shouldBe true
+      ahead.chain.finalize(ahead.chain.ancestorAtHeight(ahead.chain.best.hash, 21).get).isRight shouldBe true
       val address = new InetSocketAddress("127.0.0.1", ahead.listenPort)
 
       // Default finality quorum (2V/3 of the validators): one peer's word is not enough.
-      val cautious = new JamNode(spec, NodeConfig(dataDir = dirs(1), slotTicking = false)).start()
+      val cautious = new JamNode(spec, config(dirs(1))).start()
       nodes = cautious :: nodes
       cautious.connectPeer(address)
       eventually("the cautious node to catch up")(cautious.chain.best.hash == ahead.chain.best.hash)
-      cautious.chain.best.slot shouldBe 70L
+      cautious.chain.best.slot shouldBe 26L
 
       // Told to trust one peer, with that peer as its bootnode: it also adopts that peer's finalized block.
-      val trusting = new JamNode(spec, NodeConfig(dataDir = dirs(2), slotTicking = false, finalityPeers = Some(1))).start()
+      val trusting = new JamNode(spec, config(dirs(2)).copy(finalityPeers = Some(1))).start()
       nodes = trusting :: nodes
       trusting.addPeer(address)
       eventually("the trusting node to catch up")(trusting.chain.best.hash == ahead.chain.best.hash)
       eventually("the trusting node to follow the peer's finality")(trusting.chain.finalized.hash == ahead.chain.finalized.hash)
-      trusting.chain.finalized.slot shouldBe 65L
+      trusting.chain.finalized.slot shouldBe 21L
       cautious.chain.finalized.slot shouldBe 0L
 
       // A GRANDPA voter takes finality from GRANDPA only, whatever it is told to trust: peer claims never move it.
       val voter = new JamNode(
         spec,
-        NodeConfig(dataDir = dirs(3), slotTicking = false, finalityPeers = Some(1), grandpa = true)
+        config(dirs(3)).copy(finalityPeers = Some(1), grandpa = true)
       ).start()
       nodes = voter :: nodes
       voter.connectPeer(address)
@@ -110,17 +114,17 @@ class TestnetJoinSpec extends AnyFunSuite with Matchers with NodeFixture:
       // A node whose best head is on a fork the peer never saw: nothing can be served "after" that head, so it asks
       // from its finalized block and is led along the peer's chain, executing it beside its own. It leaves its
       // fork when the peer's chain is the heavier (more ticket-sealed blocks), or as heavy with the later head.
-      val forked = new JamNode(spec, NodeConfig(dataDir = dirs(4), slotTicking = false)).start()
+      val forked = new JamNode(spec, config(dirs(4))).start()
       nodes = forked :: nodes
       forked.enableAuthoring((0 until 6).map(ValidatorKeySet.dev))
       // Slots the peer's chain has no block for: a second block in one of its slots would be an equivocation, and
       // a chain with one is never adopted.
-      forked.authorSlot(71).isDefined shouldBe true
-      forked.authorSlot(72).isDefined shouldBe true
+      forked.authorSlot(27).isDefined shouldBe true
+      forked.authorSlot(28).isDefined shouldBe true
       ahead.chain.hasBlock(forked.chain.best.hash) shouldBe false
       forked.connectPeer(address)
       eventually("the forked node to hold the peer's chain")(forked.chain.hasBlock(ahead.chain.best.hash))
-      ahead.authorSlot(73).isDefined shouldBe true
+      ahead.authorSlot(29).isDefined shouldBe true
       eventually("the forked node to leave its fork for the peer's chain")(forked.chain.best.hash == ahead.chain.best.hash)
     finally
       nodes.foreach(_.shutdown())

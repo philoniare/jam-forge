@@ -71,7 +71,10 @@ class CustodyFetchSpec extends AnyFunSuite with Matchers with LoopbackFixture:
   test("a pending report's custody is looked up once while a lookup is under way, and again only RetryMillis after it failed") {
     withNodes(1, "custody-lookups") { nodes =>
       val node = nodes.head
-      val retryMillis = 1500L
+      // A silent peer is given up after 1 s rather than 4: still well past the 300 ms in which a second lookup must
+      // find the first under way.
+      val retryMillis = 700L
+      val custodyTimeoutMillis = 1000L
       val assurer = new AssurerService(
         node.chain,
         node.distribution,
@@ -79,7 +82,8 @@ class CustodyFetchSpec extends AnyFunSuite with Matchers with LoopbackFixture:
         devKeys.take(1),
         node.shards,
         node.shardStore,
-        retryMillis = retryMillis
+        retryMillis = retryMillis,
+        custodyTimeoutMillis = custodyTimeoutMillis
       )
       try
         val opened = new AtomicInteger()
@@ -95,14 +99,14 @@ class CustodyFetchSpec extends AnyFunSuite with Matchers with LoopbackFixture:
         Thread.sleep(300)
         opened.get shouldBe 1
 
-        first.foreach(_.get(AssurerService.CustodyTimeoutMillis + 5000, TimeUnit.MILLISECONDS))
+        first.foreach(_.get(custodyTimeoutMillis + 5000, TimeUnit.MILLISECONDS))
         assurer.lookUp(missing, List(shardPeer)).foreach(_.get(10, TimeUnit.SECONDS))
         opened.get shouldBe 1
 
         Thread.sleep(retryMillis)
         val retry = assurer.lookUp(missing, List(shardPeer))
         eventually("the retry")(opened.get == 2)
-        retry.foreach(_.get(AssurerService.CustodyTimeoutMillis + 5000, TimeUnit.MILLISECONDS))
+        retry.foreach(_.get(custodyTimeoutMillis + 5000, TimeUnit.MILLISECONDS))
 
         assurer.lookUp(Map.empty, List(shardPeer))
         assurer.lookUp(missing, List(shardPeer))

@@ -148,7 +148,10 @@ class FollowerFinalitySpec extends AnyFunSuite with Matchers with NodeFixture:
     }
   }
 
-  private def observing(dir: Path) = NodeConfig(dataDir = dir, slotTicking = false, grandpa = true)
+  /** GRANDPA looks at its peers' finality every 500 ms rather than every 2 s. */
+  private val followMillis = 500L
+  private def observing(dir: Path) =
+    NodeConfig(dataDir = dir, slotTicking = false, grandpa = true, timings = NodeTimings(grandpaFollowMillis = followMillis))
 
   test("a follower that observes GRANDPA is not moved by validators announcing a finalized block") {
     withFollower(observing) { (node, chainSpec, target) =>
@@ -156,7 +159,7 @@ class FollowerFinalitySpec extends AnyFunSuite with Matchers with NodeFixture:
       val validators = devKeys.take(5).map(k => announcer(NodeIdentity.fromSeed(k.ed25519Secret), chainSpec, node, target))
       try
         eventually("the announcements to arrive")(node.sync.peerFinalized.size == 5)
-        Thread.sleep(5000) // two passes of the voter's two-second look at its peers
+        Thread.sleep(followMillis * 5 / 2) // two passes of the voter's look at its peers
         node.chain.finalized.slot shouldBe 0L
       finally validators.foreach(_.shutdown())
     }
@@ -177,7 +180,7 @@ class FollowerFinalitySpec extends AnyFunSuite with Matchers with NodeFixture:
       val stranger = justifier(chainSpec, node, target, justificationOf(node, target, signers = 4))
       try
         eventually("the announcement to arrive")(node.sync.peerFinalized.size == 1)
-        Thread.sleep(5000)
+        Thread.sleep(followMillis * 5 / 2) // two passes, as above
         node.chain.finalized.slot shouldBe 0L
       finally stranger.shutdown()
     }

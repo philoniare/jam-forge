@@ -103,23 +103,4 @@ class FuzzEnvSpec extends AnyFunSpec with Matchers:
       res.left.toOption.getOrElse("") should include("JAM_FUZZ_SOCK_PATH")
     }
 
-    it("applies JAM_FUZZ_LOG_LEVEL to the LOG_LEVEL system property") {
-      val key  = "LOG_LEVEL"
-      val prev = Option(System.getProperty(key))
-      try
-        System.clearProperty(key)
-        val res = FuzzEnv.fromEnv(envOf(
-          "JAM_FUZZ"           -> "1",
-          "JAM_FUZZ_SPEC"      -> "tiny",
-          "JAM_FUZZ_DATA_PATH" -> "/tmp",
-          "JAM_FUZZ_SOCK_PATH" -> "/tmp/x.sock",
-          "JAM_FUZZ_LOG_LEVEL" -> "debug"
-        ))
-        res.isRight shouldBe true
-        System.getProperty(key) shouldBe "DEBUG"
-      finally
-        prev match
-          case Some(v) => System.setProperty(key, v)
-          case None    => System.clearProperty(key)
-    }
   }

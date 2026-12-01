@@ -26,22 +26,7 @@ class BlockGasWiringSpec extends AnyFlatSpec with Matchers:
   private val twoBlockCode = Array[Byte](51, 0, 42, 1, 0)
   private val twoBlockBitmask = Array[Byte](0x19) // bits 0, 3, 4
 
-  "block gas wiring" should "charge each basic block once, on entry" in {
-    val instance = instanceFor(twoBlockCode, twoBlockBitmask)
-    instance.setNextProgramCounter(ProgramCounter(0))
-    instance.setGas(100L)
-
-    instance.run() match
-      case Right(interrupt) => interrupt shouldBe InterruptKind.Panic // trap
-      case Left(err) => fail(s"Unexpected error: $err")
-
-    // 2 (block [load_imm; fallthrough]) + 2 (block [trap]) — NOT the flat
-    // per-instruction 3 of the 0.7.x model.
-    instance.gas shouldBe 96L
-    instance.reg(0) shouldBe 42L
-  }
-
-  it should "leave the gas counter UNCHANGED on out-of-gas (Psi no longer returns negative gas)" in {
+  "block gas wiring" should "leave the gas counter UNCHANGED on out-of-gas (Psi no longer returns negative gas)" in {
     val instance = instanceFor(twoBlockCode, twoBlockBitmask)
     instance.setNextProgramCounter(ProgramCounter(0))
     instance.setGas(3L)

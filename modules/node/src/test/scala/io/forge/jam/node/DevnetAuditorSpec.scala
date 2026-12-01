@@ -388,8 +388,15 @@ class DevnetAuditorSpec extends AnyFunSuite with Matchers with NodeFixture:
     var nodeA: JamNode = null
     var nodeB: JamNode = null
     try
-      nodeA = new JamNode(spec, NodeConfig(dirA, slotTicking = false, ed25519Seed = Some(devKeys(0).ed25519Secret), pruneOldState = false))
-        .start()
+      // A's RPC walks back 4 blocks rather than 64, so that a head a few blocks on is already out of its reach.
+      val walk = 4
+      nodeA = new JamNode(
+        spec,
+        NodeConfig(
+          dirA, slotTicking = false, ed25519Seed = Some(devKeys(0).ed25519Secret), pruneOldState = false,
+          timings = NodeTimings(maxStatusWalk = walk)
+        )
+      ).start()
       nodeB = new JamNode(spec, NodeConfig(dirB, slotTicking = false, ed25519Seed = Some(devKeys(1).ed25519Secret)))
         .start()
       nodeA.enableAuthoring(devKeys)
@@ -449,7 +456,7 @@ class DevnetAuditorSpec extends AnyFunSuite with Matchers with NodeFixture:
       val readyIn = nodeA.authorSlot(4).getOrElse(fail("slot 4 not authored")).hash
       status(readyIn).downField("Ready").downField("ready_in").get[String]("header_hash") shouldBe Right(b64(readyIn.bytes.toArray))
 
-      (5 to 6 + RpcApi.MaxStatusWalk).foreach(slot => nodeA.authorSlot(slot.toLong).isDefined shouldBe true)
+      (5 to 6 + walk).foreach(slot => nodeA.authorSlot(slot.toLong).isDefined shouldBe true)
       val far = status(nodeA.chain.best.hash).downField("Ready")
       far.downField("reported_in").get[String]("header_hash") shouldBe Right(b64(reportedIn.bytes.toArray))
       far.downField("ready_in").get[String]("header_hash") shouldBe Right(b64(readyIn.bytes.toArray))

@@ -218,9 +218,17 @@ class TrieSweepSpec extends AnyFunSuite with Matchers:
 
   test("a sweep stopped after deleting leaves leaves no journal that names them: the prune that follows keeps every value a kept leaf holds") {
     val dir = Files.createTempDirectory("jam-sweep-stopped")
-    val backend = open(dir)
+    // The sweep checks for a stop after each batch it deletes: batches of 1,000 rather than 10,000 here, so that
+    // 1,200 pairs already give it more than one.
+    val backend = RocksDbTrieBackend.open(
+      dir,
+      trackGarbage = false,
+      new RocksDbMemory(16L << 20, 4L << 20),
+      RocksDbTrieBackend.Settings.process.current.copy(sweepBatch = 1_000)
+    )
     try
-      val n = 12_000
+      // 1,200 pairs of keys; both keys of a pair hold the same long value, stored once and counted twice.
+      val n = 1_200
       def long(tag: Int, i: Int): JamBytes = JamBytes(Array.fill(80)(tag.toByte) ++ Array[Byte]((i >> 8).toByte, i.toByte))
       val genesis = save(
         backend, State(null, 0L, Hash.zero, Map.empty), "genesis", 0L, (0 until 2 * n).map(i => key(i) -> Some(long(7, i / 2)))
@@ -278,4 +286,38 @@ class TrieSweepSpec extends AnyFunSuite with Matchers:
     finally
       backend.close()
       cleanup(dir)
+  }
+
+  // The two paths below are taken only at sizes the other tests here no longer reach: a sweep marks with a key set
+  // of 2^16 slots that grows past 32,768 live nodes, and a large update on a cold store reads its trie levels in
+  // parallel chunks once more than 128 of a level's nodes are missing from the cache.
+
+  test("the sweep's key set grows past its first size and keeps every key, the all-zero key included") {
+    val rng = new Random(5)
+    val set = new RocksDbTrieBackend.KeySet(16)
+    val keys = Vector.fill(100_000)(rng.nextBytes(32)) :+ new Array[Byte](32)
+    keys.foreach(k => set.add(k) shouldBe true)
+    set.size shouldBe keys.size.toLong
+    keys.foreach(k => set.contains(k) shouldBe true)
+    keys.take(100).foreach(k => set.add(k) shouldBe false) // already there
+    set.contains(rng.nextBytes(32)) shouldBe false
+  }
+
+  test("a large update on a store just reopened reads its nodes in parallel chunks and gives the same trie") {
+    val dir = Files.createTempDirectory("jam-prefetch-chunks")
+    val rng = new Random(6)
+    val keys = 6_000
+    try
+      var backend = open(dir)
+      val genesis = try save(backend, State(null, 0L, Hash.zero, Map.empty), "genesis", 0L, (0 until keys).map(i => key(i) -> Some(value(rng))))
+      finally backend.close()
+      // Reopened: nothing of the trie is cached, so the update's prefetch finds whole levels missing.
+      backend = open(dir)
+      try
+        val ups = (0 until keys by 2).map(i => key(i) -> Some(value(rng)))
+        val after = save(backend, genesis, "b1", 1L, ups)
+        val trie = StateTrie.at(backend, after.root)
+        after.model.foreach((k, v) => trie.read(k) shouldBe Some(v))
+      finally backend.close()
+    finally cleanup(dir)
   }

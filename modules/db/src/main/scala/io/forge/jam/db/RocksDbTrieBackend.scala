@@ -486,7 +486,7 @@ final class RocksDbTrieBackend private (
             hashes += Hash.wrap(k)
             nodes += it.value()
           it.next()
-          if hashes.size >= RocksDbTrieBackend.SweepBatch then
+          if hashes.size >= settings.sweepBatch then
             deleteNodes(hashes, nodes, marked, floor)
             hashes.clear()
             nodes.clear()
@@ -566,7 +566,7 @@ final class RocksDbTrieBackend private (
           }
           it.next()
         var stopped = false
-        drop.grouped(RocksDbTrieBackend.SweepBatch).foreach { chunk =>
+        drop.grouped(settings.sweepBatch).foreach { chunk =>
           if !stopped then
             saveLock.synchronized {
               val batch = new WriteBatch()
@@ -711,7 +711,11 @@ object RocksDbTrieBackend:
       backgroundJobs: Int = 0,
       subcompactions: Int = 0,
       storageThreads: Int = 0,
-      cacheWays: Int = 2
+      cacheWays: Int = 2,
+      /** Nodes or journals a sweep deletes per write batch, between its checks for a stop. Not read from a system
+        * property: only a test sets another value.
+        */
+      sweepBatch: Int = RocksDbTrieBackend.SweepBatch
   )
 
   object Settings:
@@ -869,7 +873,7 @@ object RocksDbTrieBackend:
 
   private val UntrackedMarker = "trie-garbage-untracked".getBytes("UTF-8")
 
-  private val SweepBatch = 10_000
+  private[db] val SweepBatch = 10_000
 
   private def isZero(a: Array[Byte]): Boolean =
     var i = 0

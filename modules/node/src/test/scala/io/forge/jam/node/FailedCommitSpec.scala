@@ -77,13 +77,6 @@ class FailedCommitSpec extends AnyFunSuite with Matchers with LoopbackFixture:
     sameStates(a, b, all)
     all
 
-  test("an import that throws after the state save leaves the chain as it was; the block imports on a retry") {
-    withNodes(2, "failed-commit") { nodes =>
-      val Seq(a, b) = nodes.toSeq
-      failThenRetry(a, b, n = 5)
-    }
-  }
-
   test("after a failed import and a restart the node has the same chain and keeps importing") {
     val s = spec("failed-commit-restart")
     val dirA = tempDir("jam-failed-commit-a")

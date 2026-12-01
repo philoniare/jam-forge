@@ -125,7 +125,10 @@ class TelemetryLayoutSpec extends AnyFunSuite with Matchers:
       t.start()
       val socket = server.accept()
       socket.setSoTimeout(20000)
-      socket.setReceiveBufferSize(4096)
+      // Nothing is read while a burst is emitted, so the socket's buffers fill after a few MiB and the writer blocks:
+      // 25 MiB of events overflow the 8-slot queue, and every event after it fills is dropped. (A receive buffer
+      // smaller than one loopback segment, as this test once set, left the sender to zero-window probes backing off
+      // for minutes once reading began.)
       val in = new DataInputStream(socket.getInputStream)
       def message(): Array[Byte] =
         val size = new Array[Byte](4)
@@ -133,13 +136,11 @@ class TelemetryLayoutSpec extends AnyFunSuite with Matchers:
         val content = new Array[Byte](LittleEndian.get(size, 0, 4).toInt)
         in.readFully(content)
         content
-      message() shouldBe Array[Byte](1)
-      val total = 400
-      (0 until total).foreach(seq => t.emit(99, u64(seq) ++ new Array[Byte](64 * 1024)))
-      t.droppedEvents should be > 0L
+      def event(id: Long) = u64(id) ++ new Array[Byte](64 * 1024)
       var nextId = 0L
       var droppedSeen = 0L
-      while nextId < total do
+      /** Reads one message, checking it continues the IDs; the number of events a drop event counts, or 0. */
+      def next(): Long =
         val m = message()
         m(8) & 0xff match
           case 0 =>
@@ -150,11 +151,37 @@ class TelemetryLayoutSpec extends AnyFunSuite with Matchers:
             n should be > 0L
             nextId += n
             droppedSeen += n
+            n
           case 99 =>
             LittleEndian.get(m, 9, 8) shouldBe nextId
             nextId += 1
+            0L
           case other => fail(s"unexpected event $other")
-      nextId shouldBe total.toLong
+      message() shouldBe Array[Byte](1)
+
+      // A burst the writer cannot keep up with. Runs may be dropped anywhere in it (the writer drains the queue while
+      // the burst is still emitted), so the events are counted rather than placed.
+      val burst = 400
+      (0 until burst).foreach(seq => t.emit(99, event(seq)))
+      val dropped = t.droppedEvents
+      dropped should be > 0L
+      // Every queued event arrives in order; a run dropped before one of them is reported just before it.
+      var queued = 0L
+      while queued < burst - dropped do if next() == 0L then queued += 1
+      // A run dropped after the last queued event waits for the queue to stay idle a second, or for the next event,
+      // which then takes it along.
+      val tail = dropped - droppedSeen
+      t.emit(99, event(burst))
+      if tail > 0 then next() shouldBe tail
+      next() shouldBe 0L
+      nextId shouldBe burst + 1L
+
+      // A run dropped at the end of the stream: reported on its own once the queue has stayed idle.
+      val second = 200
+      (0 until second).foreach(i => t.emit(99, event(burst + 1 + i)))
+      t.droppedEvents should be > dropped
+      while nextId < burst + 1 + second do next()
+      nextId shouldBe (burst + 1 + second).toLong
       droppedSeen shouldBe t.droppedEvents
       socket.close()
     finally

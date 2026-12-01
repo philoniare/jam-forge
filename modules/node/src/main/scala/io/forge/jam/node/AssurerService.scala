@@ -29,7 +29,9 @@ final class AssurerService(
     guarantorsOf: Hash => Set[io.forge.jam.core.primitives.Ed25519PublicKey] = _ => Set.empty,
     /** Owner of this service's threads: the node's, or its own when made alone. */
     threads: NodeThreads = new NodeThreads,
-    retryMillis: Long = AssurerService.RetryMillis
+    retryMillis: Long = AssurerService.RetryMillis,
+    /** How long one peer is waited on for a custody unit. */
+    custodyTimeoutMillis: Long = AssurerService.CustodyTimeoutMillis
 ) extends LazyLogging:
 
   /** Assurances made at the latest import, not yet sent on CE 141. A newer
@@ -187,7 +189,7 @@ final class AssurerService(
       val keys = guarantorsOf(erasureRoot)
       val guarantors = peers.filter(c => keys.contains(c.peerPublicKey))
       def fetch(conn: io.forge.jam.network.PeerConnection) =
-        shards.fetchShards(conn, erasureRoot, shardIndex, AssurerService.CustodyTimeoutMillis)
+        shards.fetchShards(conn, erasureRoot, shardIndex, custodyTimeoutMillis)
       (if guarantors.nonEmpty then shards.firstFrom(guarantors, width = 1)(fetch) else shards.firstFrom(peers)(fetch)) match
         case Some(s) =>
           shardStore.put(erasureRoot, shardIndex, s.encode)

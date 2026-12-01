@@ -17,8 +17,12 @@ object Connectivity:
    */
   val PreferredInitiatorGraceMillis: Long = 5000L
 
-  def laterDialReplaces(preferredOpenedAtMillis: Long, otherOpenedAtMillis: Long): Boolean =
-    otherOpenedAtMillis - preferredOpenedAtMillis >= PreferredInitiatorGraceMillis
+  def laterDialReplaces(
+      preferredOpenedAtMillis: Long,
+      otherOpenedAtMillis: Long,
+      graceMillis: Long = PreferredInitiatorGraceMillis
+  ): Boolean =
+    otherOpenedAtMillis - preferredOpenedAtMillis >= graceMillis
 
   /**
    * True when `self` should open the connection to `other`: it is the

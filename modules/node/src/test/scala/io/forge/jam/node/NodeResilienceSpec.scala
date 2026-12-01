@@ -135,7 +135,8 @@ class NodeResilienceSpec extends AnyFunSuite with Matchers with NodeFixture:
     try
       nodeB = new JamNode(
         spec.copy(bootnodes = List(Bootnode(JamNode.hex(keyA), "127.0.0.1", portA))),
-        NodeConfig(dataDir = dirB, slotTicking = false, redialMillis = 200L)
+        // A dial to the bootnode that is not up yet is given up after 1 s rather than 10 s, then retried.
+        NodeConfig(dataDir = dirB, slotTicking = false, redialMillis = 200L, timings = NodeTimings(dialTimeoutMillis = 1000L))
       ).start()
       nodeB.distribution.peers shouldBe empty
 
@@ -153,7 +154,7 @@ class NodeResilienceSpec extends AnyFunSuite with Matchers with NodeFixture:
       cleanup(dirB)
   }
 
-  test("JIP-3: the node sends its information, then best-block events") {
+  test("JIP-3: the node sends its information, then best-block events, and a block finalized with no import after it at once (event 12)") {
     val genesis = loadGenesis().getOrElse(cancel("dev genesis not available"))
     val spec = specFor("telemetry-devnet", genesis)
     val server = new ServerSocket(0)
@@ -179,50 +180,18 @@ class NodeResilienceSpec extends AnyFunSuite with Matchers with NodeFixture:
         in.readFully(content)
         content
 
-      val info = readMessage()
-      info(0) shouldBe 1.toByte
+      val nodeInfo = readMessage()
+      nodeInfo(0) shouldBe 1.toByte
       val params = io.forge.jam.protocol.pvmhost.ConstantsBlob.build(spec.config)
-      info.slice(1, 1 + params.length) shouldBe params
-      info.slice(1 + params.length, 33 + params.length) shouldBe spec.genesisHeaderHash.bytes.toArray
-
-      node.enableAuthoring((0 until 6).map(ValidatorKeySet.dev))
-      val head = node.authorSlot(1).getOrElse(fail("author slot 1"))
-
-      val events = Iterator.continually(readMessage()).take(100).find(_(8) == 11.toByte).getOrElse(fail("no event 11"))
-      LittleEndian.get(events, 9, 4) shouldBe 1L
-      events.slice(13, 45) shouldBe head.hash.bytes.toArray
-      socket.close()
-    finally
-      if node != null then node.shutdown()
-      server.close()
-      cleanup(dir)
-  }
-
-  test("JIP-3: a block finalized with no import after it is reported (event 12) at once") {
-    val genesis = loadGenesis().getOrElse(cancel("dev genesis not available"))
-    val spec = specFor("telemetry-finalized", genesis)
-    val server = new ServerSocket(0)
-    server.setSoTimeout(20000)
-    val dir = tempDir("jam-telemetry-finalized")
-    var node: JamNode = null
-    try
-      node = new JamNode(
-        spec,
-        NodeConfig(dataDir = dir, slotTicking = false, telemetry = Some(new InetSocketAddress("127.0.0.1", server.getLocalPort)))
-      ).start()
-      val socket = server.accept()
-      socket.setSoTimeout(20000)
-      val in = new DataInputStream(socket.getInputStream)
-      def readMessage(): Array[Byte] =
-        val size = new Array[Byte](4)
-        in.readFully(size)
-        val content = new Array[Byte](LittleEndian.get(size, 0, 4).toInt)
-        in.readFully(content)
-        content
-      readMessage() // node information
+      nodeInfo.slice(1, 1 + params.length) shouldBe params
+      nodeInfo.slice(1 + params.length, 33 + params.length) shouldBe spec.genesisHeaderHash.bytes.toArray
 
       node.enableAuthoring((0 until 6).map(ValidatorKeySet.dev))
       val first = node.authorSlot(1).getOrElse(fail("author slot 1"))
+      val events = Iterator.continually(readMessage()).take(100).find(_(8) == 11.toByte).getOrElse(fail("no event 11"))
+      LittleEndian.get(events, 9, 4) shouldBe 1L
+      events.slice(13, 45) shouldBe first.hash.bytes.toArray
+
       node.authorSlot(2).getOrElse(fail("author slot 2"))
       Iterator.continually(readMessage()).take(200).find(e => e(8) == 11.toByte && LittleEndian.get(e, 9, 4) == 2L)
         .getOrElse(fail("no event 11 for slot 2"))

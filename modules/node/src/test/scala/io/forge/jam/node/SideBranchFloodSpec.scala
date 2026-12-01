@@ -418,3 +418,30 @@ class SideBranchFloodSpec extends AnyFunSuite with Matchers with NodeFixture:
       cleanup(dirA)
       cleanup(dirB)
   }
+
+  test("a side branch that forks below the oldest state kept is refused, and nothing of it is stored") {
+    val genesis = loadGenesis().getOrElse(cancel("dev genesis (jamtestvectors/traces/fuzzy/genesis.json) not available"))
+    val chainSpec = spec(genesis)
+    val dirs = List(tempDir("jam-below-floor-a"), tempDir("jam-below-floor-b"))
+    val nodes = dirs.map(dir => new JamNode(chainSpec, NodeConfig(dataDir = dir, slotTicking = false)))
+    try
+      nodes.foreach(_.chain.initializeOrRestore(chainSpec))
+      val List(chainA, chainB) = nodes.map(_.chain): @unchecked
+      def author(chain: ChainManager, slot: Long): Array[Byte] =
+        val block = new BlockAuthor(chain, devKeys).tryAuthor(slot).getOrElse(fail(s"author slot $slot"))
+        chain.encodeBlock(block).tap(bytes => chain.importBlock(bytes).isRight shouldBe true)
+      chainB.importBlock(author(chainA, 1)).isRight shouldBe true
+      // A finalizes more than a day (maxLookupAnchorAge, 24 slots on the tiny chain) past block 1: block 1's state,
+      // where B's branch leaves A's chain, is then below the oldest state A keeps.
+      (2L to 30L).foreach(author(chainA, _))
+      chainA.finalize(chainA.best.hash).isRight shouldBe true
+      chainA.pruneFloorHeight should be > 1L
+      val theirs = author(chainB, 31)
+      chainA.importBlock(theirs, Some(peer(1))) match
+        case Left(ChainError.SideBranchRefused(why)) => why should include("below the oldest state")
+        case other                                    => fail(s"expected the branch refused below the floor, got $other")
+      chainA.hasBlock(chainB.best.hash) shouldBe false
+    finally
+      nodes.foreach(_.shutdownStorageOnly())
+      dirs.foreach(cleanup)
+  }

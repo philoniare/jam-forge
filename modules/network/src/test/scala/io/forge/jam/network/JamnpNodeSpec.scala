@@ -238,6 +238,24 @@ class JamnpNodeSpec extends AnyFunSuite with Matchers:
       serverNode.shutdown()
   }
 
+  // From the QUIC transport spike, whose handshake-and-echo test over raw netty this spec's real JamnpNode handshakes
+  // replaced: the certificate's own form, which validateCertificate does not look at.
+  test("an Ed25519 identity makes a self-signed certificate with the JAMNP alternative name") {
+    val id = NodeIdentity.generate()
+    id.publicKeyBytes.length shouldBe 32
+    id.altName.length shouldBe 53
+    id.altName.head shouldBe 'e'
+    id.altName.tail.forall(c => "abcdefghijklmnopqrstuvwxyz234567".contains(c)) shouldBe true
+    // Self-signature verifies with its own key.
+    id.certificate.verify(id.keyPair.getPublic)
+    // SAN carries the alt-name.
+    val sans = id.certificate.getSubjectAlternativeNames
+    sans should not be null
+    sans.iterator().next().get(1) shouldBe id.altName
+    // Raw key extraction round-trips through the certificate.
+    NodeIdentity.peerPublicKey(id.certificate) shouldBe id.publicKeyBytes
+  }
+
   test("JAMNP-S: certificates are checked for an Ed25519 key and a matching alternative name") {
     val id = NodeIdentity.generate()
     NodeIdentity.validateCertificate(id.certificate).map(_.toSeq) shouldBe Right(id.publicKeyBytes.toSeq)
@@ -256,15 +274,17 @@ class JamnpNodeSpec extends AnyFunSuite with Matchers:
     serverNode.setPriorityPeers(k => java.util.Arrays.equals(k, validatorId.publicKeyBytes))
     val strangers = Seq.fill(3)(new JamnpNode(NodeIdentity.generate(), config))
     val validator = new JamnpNode(validatorId, config)
-    def staysOpen(c: JamnpConnection): Boolean =
+    def staysOpen(c: JamnpConnection): Boolean = allStayOpen(Seq(c))
+    /** Whether every one of `cs` is still open after the same 1.5 s, watched together rather than in turn. */
+    def allStayOpen(cs: Seq[JamnpConnection]): Boolean =
       val deadline = System.currentTimeMillis() + 1500
-      while c.isOpen && System.currentTimeMillis() < deadline do Thread.sleep(50)
-      c.isOpen
+      while cs.forall(_.isOpen) && System.currentTimeMillis() < deadline do Thread.sleep(50)
+      cs.forall(_.isOpen)
     try
       serverNode.start(new InetSocketAddress("127.0.0.1", 0))
       val address = new InetSocketAddress("127.0.0.1", serverNode.boundPort)
       val first = strangers.take(2).map(_.connect(address).get(10, TimeUnit.SECONDS))
-      first.forall(staysOpen) shouldBe true
+      allStayOpen(first) shouldBe true
       // A third from the same address is over the per-address cap, though a slot is free.
       val third = strangers(2).connect(address).get(10, TimeUnit.SECONDS)
       staysOpen(third) shouldBe false

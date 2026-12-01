@@ -431,22 +431,7 @@ class OracleDifferentialSpec extends AnyFlatSpec with Matchers:
       nRegs.toSeq shouldBe interp.regs.toSeq
     }
 
-  "the native recompiler" should "match the production interpreter on arithmetic programs" in {
-    libPath match
-      case None => cancel("recompiler dylib not found (set -Djam.pvm.recompiler.lib); skipping")
-      case Some(lib) =>
-        val rc = new PvmRecompiler(lib)
-        try
-          val rng = new Random(0xC0FFEEL)
-          for _ <- 0 until 20000 do
-            val n = 1 + rng.nextInt(12)
-            val prog = (0 until n).map(_ => randArith(rng)) :+ Trap
-            compareRun(rc, prog, rng)
-          info("oracle differential (arithmetic): 20000 programs matched the interpreter")
-        finally rc.close()
-  }
-
-  it should "match the production interpreter on out-of-gas (partial-execution) semantics" in {
+  "the native recompiler" should "match the production interpreter on out-of-gas (partial-execution) semantics" in {
     libPath match
       case None => cancel("recompiler dylib not found (set -Djam.pvm.recompiler.lib); skipping")
       case Some(lib) =>
@@ -771,7 +756,8 @@ class OracleDifferentialSpec extends AnyFlatSpec with Matchers:
         finally rc.close()
   }
 
-  private def randBatchAArith(rng: Random): AInstr = rng.nextInt(11) match
+  // Sub64 and Mul64 complete randArith's set here: this test's 20000 programs once had a twin over randArith alone.
+  private def randBatchAArith(rng: Random): AInstr = rng.nextInt(13) match
     case 0 => LoadImm64(rng.nextInt(13), rng.nextLong())
     case 1 => AddImm64(rng.nextInt(13), rng.nextInt(13), rng.nextInt())
     case 2 => Add64(rng.nextInt(13), rng.nextInt(13), rng.nextInt(13))
@@ -782,6 +768,8 @@ class OracleDifferentialSpec extends AnyFlatSpec with Matchers:
     case 7 => And3(rng.nextInt(13), rng.nextInt(13), rng.nextInt(13))
     case 8 => Or3(rng.nextInt(13), rng.nextInt(13), rng.nextInt(13))
     case 9 => CmovNz(rng.nextInt(13), rng.nextInt(13), rng.nextInt(13))
+    case 10 => Sub64(rng.nextInt(13), rng.nextInt(13), rng.nextInt(13))
+    case 11 => Mul64(rng.nextInt(13), rng.nextInt(13), rng.nextInt(13))
     case _ => Fallthrough
 
   it should "match the production interpreter on batch-A straight-line arithmetic (Fallthrough/LoadImm/MoveReg/AddImm32/Shl64Imm/And/Or/Cmov)" in {

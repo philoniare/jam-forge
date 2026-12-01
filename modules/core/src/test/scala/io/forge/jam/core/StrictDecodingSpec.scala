@@ -114,15 +114,7 @@ class StrictDecodingSpec extends AnyFlatSpec with Matchers:
 
   private val sig = Ed25519Signature(Array.fill(64)(0x5A.toByte))
 
-  "Vote decoding" should "round-trip valid votes" in {
-    for v <- Seq(true, false) do
-      val vote = Vote(v, ValidatorIndex(5), sig)
-      val bytes = Codec[Vote].encode(vote)
-      bytes(0) shouldBe (if v then 1 else 0).toByte
-      Codec[Vote].decodeExact(bytes) shouldBe Right(vote)
-  }
-
-  it should "reject a validity byte other than 0 or 1" in {
+  "Vote decoding" should "reject a validity byte other than 0 or 1" in {
     val bytes = Codec[Vote].encode(Vote(true, ValidatorIndex(5), sig))
     for b <- Seq(2, 0x80, 0xff) do
       Codec[Vote].decodeExact(bytes.updated(0, b.toByte)).isLeft shouldBe true

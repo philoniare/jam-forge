@@ -55,7 +55,33 @@ final case class NodeConfig(
     /** First retry delay for a lost bootnode connection; doubles per failed
       * attempt up to [[JamNode.MaxRedialMillis]].
       */
-    redialMillis: Long = 1000L
+    redialMillis: Long = 1000L,
+    /** Waits and limits a test may shorten. The defaults are the values the node runs with; nothing sets another. */
+    timings: NodeTimings = NodeTimings()
+)
+
+/** How long the node waits for things, and a few batch limits, gathered so that a test can make them small. Each
+  * default is the node's real value; the CLI does not set them.
+  */
+final case class NodeTimings(
+    /** How long submitting a work-package waits to reach the guarantors it dials. */
+    guarantorDialMillis: Long = JamNode.GuarantorDialMillis,
+    /** How long one QUIC dial may take. */
+    dialTimeoutMillis: Long = JamNode.DialTimeoutMillis,
+    /** How long the non-preferred side waits for the preferred initiator (JAMNP-S: about 5 s). */
+    preferredInitiatorGraceMillis: Long = Connectivity.PreferredInitiatorGraceMillis,
+    /** How long an accepted connection waits for its initiator to open UP 0 before opening it itself. */
+    upZeroGraceMillis: Long = JamNode.UpZeroGraceMillis,
+    /** GRANDPA's vote resend period; the voter steps four times per period. */
+    grandpaGossipMillis: Long = GrandpaService.GossipMillis,
+    /** How often GRANDPA looks at what its peers have finalized. */
+    grandpaFollowMillis: Long = GrandpaService.FollowMillis,
+    /** How long the assurer waits on one peer for a custody unit. */
+    custodyTimeoutMillis: Long = AssurerService.CustodyTimeoutMillis,
+    /** Blocks asked for in one CE 128 request. */
+    maxBlocksPerRequest: Int = SyncService.MaxBlocksPerRequest,
+    /** Blocks the RPC walks back from a header to tell a work-package's status. */
+    maxStatusWalk: Int = RpcApi.MaxStatusWalk
 )
 
 /** A running JAM node: persistent chain (RocksDB), JAMNP-S networking with
@@ -183,7 +209,10 @@ final class JamNode(
             case Left(e: ChainError.ImportFailed) => t.blockExecutionFailed(w.importing, e.message)
             case Left(_)                          => ()
         case _ => ()
-  val sync = new SyncService(chain, serving, announcing, threads, misbehaved, importTelemetry, scores, telemetry)
+  val sync = new SyncService(
+    chain, serving, announcing, threads, misbehaved, importTelemetry, scores, telemetry,
+    maxBlocksPerRequest = nodeConfig.timings.maxBlocksPerRequest
+  )
   private val roleStore = RoleStore.over(blockStore)
   val pools = new ExtrinsicPools(store = roleStore)
   telemetry.foreach { t =>
@@ -390,7 +419,8 @@ final class JamNode(
       shardStore,
       scheduleAssurances,
       guarantorsOf = guarantorIndex.guarantorsOf,
-      threads = threads
+      threads = threads,
+      custodyTimeoutMillis = nodeConfig.timings.custodyTimeoutMillis
     )
     assurer = Some(a)
     chain.onImported("assurer")((head, _) => if !catchingUp then a.onImported(head))
@@ -862,7 +892,7 @@ final class JamNode(
         (address, java.util.concurrent.CompletableFuture.supplyAsync(() => connectPeer(address, Some(key)), guarantorDialer))
       }
     }
-    val deadline = System.currentTimeMillis() + JamNode.GuarantorDialMillis
+    val deadline = System.currentTimeMillis() + nodeConfig.timings.guarantorDialMillis
     val reached = dials.flatMap { (address, f) =>
       try Some(f.get(math.max(1L, deadline - System.currentTimeMillis()), java.util.concurrent.TimeUnit.MILLISECONDS))
       catch
@@ -1053,6 +1083,8 @@ final class JamNode(
       sync,
       distribution,
       keys,
+      gossipMillis = nodeConfig.timings.grandpaGossipMillis,
+      followMillis = nodeConfig.timings.grandpaFollowMillis,
       audited = h => auditor.forall(_.isAudited(h)),
       serving = serving,
       threads = threads,
@@ -1101,7 +1133,8 @@ final class JamNode(
       submitBundle = submitWorkPackageBundle,
       knownReport = distribution.knownReport,
       fetchSegments = fetchSegments,
-      slow = threads.fixed("jam-rpc-slow", 2, numbered = true)
+      slow = threads.fixed("jam-rpc-slow", 2, numbered = true),
+      maxStatusWalk = nodeConfig.timings.maxStatusWalk
     )
   @volatile private var submitServer: Option[SubmitServer] = None
   @volatile private var metricsServer: Option[MetricsServer] = None
@@ -1242,6 +1275,9 @@ object JamNode:
   val MaxRedialMillis: Long = 16000L
 
   val GuarantorDialMillis: Long = 5000L
+
+  /** How long one QUIC dial may take before it is given up. */
+  val DialTimeoutMillis: Long = 10_000L
 
   /** How long an accepted connection may go without UP 0 before we open it. */
   val UpZeroGraceMillis: Long = 3000L

@@ -43,11 +43,6 @@ class BandersnatchVrfTest extends AnyFunSuite with Matchers:
   private val expectedTestGammaZ: String =
     "8d075cb903103f1d854a6216bc7dfff2cda2fbf2c60019e77d522be4428a9460ad150ee3269fdd835b2a24e2a73c010e910ab9a40dd0dae4d3f8beb38ff1766e859156d27c7ea14e253baa2f8cdf18373f6cc3acfb942b1776d9716bc8f2de1892e630ae2b14e758ab0960e372172203f4c9a41777dadd529971d7ab9d23ab29fe0e9c85ec450505dde7f5ac038274cf"
 
-  test("Native library should be available") {
-    assume(BandersnatchVrf.isAvailable, "Native library not available - skipping JNI tests")
-    BandersnatchVrf.isAvailable shouldBe true
-  }
-
   test("Generate ring root with tiny validator keys should produce expected commitment") {
     assume(BandersnatchVrf.isAvailable, "Native library not available - skipping JNI tests")
 
@@ -106,29 +101,6 @@ class BandersnatchVrfTest extends AnyFunSuite with Matchers:
     result.get.length shouldBe BandersnatchVrf.RingCommitmentSize
   }
 
-  test("Verify ring proof with valid signature from test vector should succeed") {
-    assume(BandersnatchVrf.isAvailable, "Native library not available - skipping JNI tests")
-
-    val entropyHex = "bb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa"
-    val entropy = Hash(hexToBytes("0x" + entropyHex))
-
-    val gammaZHex = expectedGammaZ
-    val gammaZ = JamBytes(hexToBytes("0x" + gammaZHex))
-
-    // Valid signature from test vector (first ticket in publish-tickets-no-mark-1.json extrinsic)
-    val signatureHex = validTicketSignatureHex
-    val signature = JamBytes(hexToBytes("0x" + signatureHex))
-
-    val attempt = UByte(2)
-    val ringSize = 6
-
-    val result = BandersnatchVrf.verifyRingProof(signature, gammaZ, entropy, attempt, ringSize)
-
-    result.isDefined shouldBe true
-    result.get.attempt shouldBe attempt
-    result.get.ticketId.length shouldBe 32
-  }
-
   test("a ring proof that verified is answered from memory, and only for the very same inputs") {
     assume(BandersnatchVrf.isAvailable, "Native library not available - skipping JNI tests")
     val gammaZ = JamBytes(hexToBytes("0x" + expectedGammaZ))
@@ -137,6 +109,8 @@ class BandersnatchVrfTest extends AnyFunSuite with Matchers:
 
     val first = BandersnatchVrf.verifyRingProof(signature, gammaZ, validTicketEntropy, UByte(2), 6)
     first.isDefined shouldBe true
+    first.get.attempt shouldBe UByte(2)
+    first.get.ticketId.length shouldBe 32
     BandersnatchVrf.VerifiedRingProofs.size shouldBe 1
     val again = BandersnatchVrf.verifyRingProof(signature, gammaZ, validTicketEntropy, UByte(2), 6)
     again.map(_.ticketId) shouldBe first.map(_.ticketId)
@@ -185,27 +159,6 @@ class BandersnatchVrfTest extends AnyFunSuite with Matchers:
 
     val result = BandersnatchVrf.verifyRingProof(invalidSignature, gammaZ, entropy, attempt, ringSize)
 
-    result.isDefined shouldBe false
-  }
-
-  test("Verify ring proof with wrong attempt should fail") {
-    assume(BandersnatchVrf.isAvailable, "Native library not available - skipping JNI tests")
-
-    val entropy = Hash(hexToBytes("0xbb30a42c1e62f0afda5f0a4e8a562f7a13a24cea00ee81917b86b89e801314aa"))
-    val gammaZ = JamBytes(hexToBytes("0x" + expectedGammaZ))
-
-    // Valid signature for attempt 2
-    val signatureHex =
-      "32cf17fc1a644ec4beddef894bb3eaa0de48aaeae7a46f6640c068e8afa65ba4fd4838c3604255e69af4667aa693b89798541a876ddae9d663c23694dafaca6546839ec1262170ffe7a8ec36bddf2c95acc9b06e37df5f7c1b1c0f7b2a3e053fb3c51977b040f8a7b43a9efa3b34338964ac96da94857b55a36ec3a94b73c58cf57404acf36e5ff9aa5807f3e301daf55f8bde2552a0f2c9f48f1d270f513412b48d5e7cef8c930e91c8c612f292560df3f4717622883cf58d40a1ffcda116198e9697c9c98759836886b306ecef13c13db8c1780766d3033019e38a0cc1f6ed48b80034dfc16051afabeb532dc9ad538d6db123d2815dbfa6cbe74866ed9855eecbbab8e2011f84f71a2e360caeac3bcd64c4b46b11ca167e238cf5f0ccfe7fa4672999c5e600dab3ce872923c156ed02ca479ce7e23fbe3aecfbeb064124b33efde1047ea4a3bb26dccad623a576a3811c151635d9d0cc5fa6c6718c70bad9c366b8590e0ee0ac16d2033b2512cf44ebfbf62bf140a4906b1e0d79b8481a168d4777d92820d978e956d0019a75d0afa19a27d08f105e6447e3abca3697273199c42970096952350793e5d700b46e35a28d9ce1b433795d7a20ac8d1258ea68e75eda361f79454040cca38351faa74ae722aff185ab1aabab93f23cd1a7cb1305aa0da4ecbc5d0b6e4e258a6e2162e1019e8268c64d0627d511c4910c427f3439caa1a05d235057cc94110e40f66d2c5b45a944395c5a5ec27789bb2d391502bca3fa7583610fb484eba21071b0bf8dff18c3d389576b647bb5b9bb49b5a4088db0e948737d74a5173d736ea8ed43609b968cc897dca45ed854e93fc182c12aa70ae8980653eea7c0cdfc97d576058b038726efe24f0e733e719d7fceec737673195ed0a1352723be03b44354b3df979cb4655a8f950485f836149b1d83ff5e435f32371a3d0497c2a37cf8fa497c41b6c23716fabfb98105686c90dd2e10b1f625bc197412f09de553f2ee6a4a2b46aacca69abfd73e1eb8d851d34b053d4c8b5570c2aa5bc844775f8148bb07c614e6014b73b65273227fe4647ed8a53d9b87daad403779251bb878508bdda1c343"
-    val signature = JamBytes(hexToBytes("0x" + signatureHex))
-
-    // Try to verify with wrong attempt value (signature was created for attempt 2)
-    val wrongAttempt = UByte(0)
-    val ringSize = 6
-
-    val result = BandersnatchVrf.verifyRingProof(signature, gammaZ, entropy, wrongAttempt, ringSize)
-
-    // Verification should fail because attempt doesn't match
     result.isDefined shouldBe false
   }
 

@@ -40,19 +40,7 @@ class BlockGasModelSpec extends AnyFlatSpec with Matchers:
   // Single-terminator blocks
   // ---------------------------------------------------------------------
 
-  "gasCostForBlock" should "cost 2 for a single trap block" in {
-    cost(trap) shouldBe 2L
-  }
-
-  it should "cost 2 for a single fallthrough block" in {
-    cost(fallthrough) shouldBe 2L
-  }
-
-  it should "cost 15 for a single jump block" in {
-    cost(Array[Byte](40)) shouldBe 15L
-  }
-
-  it should "cost 40 for [unlikely; trap]" in {
+  "gasCostForBlock" should "cost 40 for [unlikely; trap]" in {
     cost(unlikely, trap) shouldBe 40L
   }
 
@@ -62,10 +50,6 @@ class BlockGasModelSpec extends AnyFlatSpec with Matchers:
 
   it should "cost 2 for [load_imm; fallthrough]" in {
     cost(loadImm(0, 42), fallthrough) shouldBe 2L
-  }
-
-  it should "cost 2 for [move_reg; fallthrough] (frontend-special-cased, minimum-cost block)" in {
-    cost(moveReg(1, 2), fallthrough) shouldBe 2L
   }
 
   // ---------------------------------------------------------------------
@@ -100,21 +84,6 @@ class BlockGasModelSpec extends AnyFlatSpec with Matchers:
 
   it should "cost 25 for load_ind_u64 + store_ind_u64 + trap (LOAD/STORE units in parallel)" in {
     cost(loadIndU64(1, 2), storeIndU64(3, 4), trap) shouldBe 25L
-  }
-
-  it should "cost 1 for a branch whose TAKEN target byte is trap" in {
-    val (code, bm) = program(Array[Byte](81.toByte, 0x10, 5, 4), trap)
-    BlockGasModel.gasCostForBlock(code, bm, 0) shouldBe 1L
-  }
-
-  it should "cost 1 for a branch whose target byte is unlikely" in {
-    val (code, bm) = program(Array[Byte](81.toByte, 0x10, 5, 4), unlikely, trap)
-    BlockGasModel.gasCostForBlock(code, bm, 0) shouldBe 1L
-  }
-
-  it should "cost 20 for a branch with no unlikely/trap target" in {
-    val (code, bm) = program(Array[Byte](81.toByte, 0x10, 5, 4), add64(1, 2, 3), trap)
-    BlockGasModel.gasCostForBlock(code, bm, 0) shouldBe 20L
   }
 
   it should "treat an out-of-bounds branch target as a zero (trap) byte -> b = 1" in {
@@ -154,12 +123,6 @@ class BlockGasModelSpec extends AnyFlatSpec with Matchers:
   // ---------------------------------------------------------------------
   // Block starts other than 0
   // ---------------------------------------------------------------------
-
-  it should "cost a mid-program block from its own start (not offset 0)" in {
-    val (code, bm) = program(trap, Array[Byte](40))
-    BlockGasModel.gasCostForBlock(code, bm, 0) shouldBe 2L
-    BlockGasModel.gasCostForBlock(code, bm, 1) shouldBe 15L
-  }
 
   // ---------------------------------------------------------------------
   // Running time

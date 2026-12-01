@@ -79,3 +79,20 @@ class HashTablesSpec extends AnyFlatSpec with Matchers:
     table.size shouldBe 0
     table.find(model.head._1.toArrayUnsafe) shouldBe -1
   }
+
+  "HashTables.Table.clear" should "give a table grown past 65,536 slots back small arrays, and leave it usable" in {
+    val rng = new Random(77)
+    val table = new ValueTable
+    val keys = Vector.fill(50_000)(rng.nextBytes(32)) // 50,000 keys at 3/4 load need 2^17 slots
+    keys.foreach(k => table.setValue(table.findOrInsert(k), k))
+    table.slotCount should be > (1 << 16)
+    table.clear()
+    table.size shouldBe 0
+    table.payloadCount shouldBe 0
+    table.slotCount shouldBe HashTables.SmallCapacity
+    keys.take(100).foreach(k => table.find(k) shouldBe -1)
+    // Usable again: it grows anew from its small arrays.
+    keys.take(1_000).foreach(k => table.setValue(table.findOrInsert(k), k))
+    table.size shouldBe 1_000
+    keys.take(1_000).foreach(k => table.value(table.find(k)) shouldBe k)
+  }

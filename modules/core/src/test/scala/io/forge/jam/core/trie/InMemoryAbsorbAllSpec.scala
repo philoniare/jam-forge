@@ -12,8 +12,13 @@ class InMemoryAbsorbAllSpec extends AnyFlatSpec with Matchers:
 
   private def random(rng: Random): Array[Byte] = rng.nextBytes(32)
 
+  /** One key in seven whose home slot crowds the end of one range of the store, so the probes of those keys run on
+    * into the next range; the rest random. A few hundred crowded keys a round already reach past the range; with
+    * nearly all keys crowded the cluster made every probe quadratic.
+    */
   private def crowded(rng: Random): Array[Byte] =
     val k = rng.nextBytes(32)
+    if rng.nextInt(7) != 0 then return k
     k(7) = 0x13
     k(6) = 0xff.toByte
     k(5) = 0xff.toByte

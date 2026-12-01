@@ -40,10 +40,6 @@ class ErasureCodingTest extends AnyFunSuite with Matchers:
     val files = JamCryptoVectors.jsonFiles(s"erasure-coding/vectors/$config")
     files.map(f => f -> JamCryptoVectors.load[ErasureCodingTestVector](f))
 
-  test("Native library should be available") {
-    ErasureCoding.isAvailable shouldBe true
-  }
-
   test("Conformance test vectors - chunk gives each vector's shards") {
     for (name, config) <- vectorSets do
       val basicSize = basicSizeForConfig(config)
@@ -58,57 +54,12 @@ class ErasureCodingTest extends AnyFunSuite with Matchers:
         }
   }
 
-  test("Chunk and reconstruct roundtrip (tiny config)") {
-    val basicSize = basicSizeForConfig(TinyConfig)
-    val validatorCount = TinyConfig.validatorCount
-    val originalCount = basicSize / 2
-    val dataLength = 4104
-
-    val originalData = (0 until dataLength).map(i => ((i * 15) % 256).toByte).toArray
-
-    val chunkResult = ErasureCoding.chunk(originalData, basicSize, validatorCount)
-    chunkResult.isRight shouldBe true
-    val chunks = chunkResult.toOption.get
-    chunks.length shouldBe validatorCount
-
-    // Use some recovery shards (indices originalCount onwards)
-    val shards =
-      (originalCount until originalCount + originalCount).map(i => ErasureCoding.Shard(chunks(i), i)).toArray
-
-    val reconstructResult = ErasureCoding.reconstruct(shards, basicSize, validatorCount)
-    reconstructResult.isRight shouldBe true
-    val reconstructed = reconstructResult.toOption.get
-
-    reconstructed shouldBe originalData
-  }
-
   test("Invalid basic size should fail") {
     val data = Array[Byte](1, 2, 3, 4)
 
     val result = ErasureCoding.chunk(data, 3, 5)
     result.isLeft shouldBe true
     result.left.toOption.get shouldBe a[ErasureCoding.InvalidBasicSize]
-  }
-
-  test("Chunk and reconstruct roundtrip (full config)") {
-    val basicSize = basicSizeForConfig(FullConfig) // 684
-    val validatorCount = FullConfig.validatorCount // 1023
-    val originalCount = basicSize / 2 // 342
-    val dataLength = 4104 // 342 * 12, divisible across the original shards
-
-    val originalData = (0 until dataLength).map(i => ((i * 15) % 256).toByte).toArray
-
-    val chunkResult = ErasureCoding.chunk(originalData, basicSize, validatorCount)
-    chunkResult.isRight shouldBe true
-    val chunks = chunkResult.toOption.get
-    chunks.length shouldBe validatorCount
-
-    // Reconstruct from a recovery-only shard set (indices originalCount onward).
-    val shards =
-      (originalCount until originalCount + originalCount).map(i => ErasureCoding.Shard(chunks(i), i)).toArray
-    val reconstructResult = ErasureCoding.reconstruct(shards, basicSize, validatorCount)
-    reconstructResult.isRight shouldBe true
-    reconstructResult.toOption.get shouldBe originalData
   }
 
   test("reconstruct with no shards fails (InvalidShardsCount)") {

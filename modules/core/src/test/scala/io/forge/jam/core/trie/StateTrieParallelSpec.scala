@@ -68,19 +68,21 @@ class StateTrieParallelSpec extends AnyFlatSpec with Matchers:
       val pair = new Pair
       def existing(n: Int): Vector[JamBytes] = rng.shuffle(pair.model.keys.toVector.sortBy(_.toHex)).take(n)
 
+      // Every batch below that is meant to split is at least StateTrie.ParFrom (4096) keys, and no larger than it
+      // needs to be.
       // An empty trie filled in one batch.
-      pair.round(Seq(Vector.fill(20_000)((key(rng), Some(value())))), s"seed $seed fill")
+      pair.round(Seq(Vector.fill(6_000)((key(rng), Some(value())))), s"seed $seed fill")
       // Inserts, overwrites, deletes, deletes of absent keys and a key written twice, in one batch.
       val mixed: Batch =
-        Vector.fill(6_000)((key(rng), Some(value()))) ++
-          existing(4_000).map(k => (k, Some(value()))) ++
-          existing(3_000).map(k => (k, None)) ++
-          Vector.fill(500)((key(rng), None))
+        Vector.fill(2_200)((key(rng), Some(value()))) ++
+          existing(1_200).map(k => (k, Some(value()))) ++
+          existing(900).map(k => (k, None)) ++
+          Vector.fill(200)((key(rng), None))
       pair.round(Seq(rng.shuffle(mixed) :+ ((mixed.head._1, Some(value())))), s"seed $seed mixed")
       // Two updates before one save: the second, small and then large, meets nodes the first left pending.
-      val first: Batch = Vector.fill(8_000)((key(rng), Some(value())))
+      val first: Batch = Vector.fill(4_500)((key(rng), Some(value())))
       val undo: Batch = first.take(300).map((k, _) => (k, None)) ++ first.slice(300, 600).map((k, _) => (k, Some(value())))
-      val second: Batch = Vector.fill(5_000)((key(rng), Some(value()))) ++ first.slice(600, 1_600).map((k, _) => (k, None))
+      val second: Batch = Vector.fill(4_200)((key(rng), Some(value()))) ++ first.slice(600, 1_600).map((k, _) => (k, None))
       pair.round(Seq(first, undo, second), s"seed $seed two updates")
       // Nearly everything deleted: whole subtrees empty out and branches collapse above the split.
       val keep = existing(7)

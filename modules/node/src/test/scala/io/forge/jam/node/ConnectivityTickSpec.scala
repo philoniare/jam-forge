@@ -92,6 +92,14 @@ class ConnectivityTickSpec extends AnyFunSuite with Matchers with NodeFixture:
         info(f"$peerCount peers: $perTickMs%.2f ms, $sortsPerTick%.1f sorts, $readsPerTick%.0f key reads per tick")
         sortsPerTick should be <= 1.0
         readsPerTick should be <= 4.0 * peerCount
+
+        // The next epoch's set: validators that left are no longer dialed, one that moved is dialed at its new
+        // address, and the rest keep theirs.
+        val moved = new InetSocketAddress("127.0.0.1", 2)
+        val next = keys.drop(2).map(k => JamBytes(k) -> new InetSocketAddress("127.0.0.1", 1)).toMap +
+          (JamBytes(keys(2)) -> moved)
+        peers.keepConnectedTo(next)
+        peers.dialAddresses shouldBe next
       finally peers.shutdown()
     finally
       egress.shutdownNow()

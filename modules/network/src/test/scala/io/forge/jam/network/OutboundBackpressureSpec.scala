@@ -20,7 +20,8 @@ class OutboundBackpressureSpec extends AnyFunSuite with Matchers:
     maxConnectionPendingBytes = 8L * MiB,
     sendWaitMillis = 300,
     upHighWaterBytes = 256 * 1024,
-    stallMillis = 5000
+    // Long enough that the stalled peer's last send lands well within it; the tests wait it out twice.
+    stallMillis = 1500
   )
   private val clientConfig = JamnpConfig(genesisHashPrefix = "deadbeef")
   private val serverConfig = clientConfig.copy(outbound = limits)

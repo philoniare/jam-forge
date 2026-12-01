@@ -32,10 +32,15 @@ class GrandpaServiceSpec extends AnyFunSuite with Matchers with LoopbackFixture:
     ).get
 
   /** Every node holds blocks 1 to 3; node i votes as dev validator i when `votes(i)`, and observes otherwise. */
+  /** Votes resent every 250 ms rather than every second, and peers' finality looked at every 500 ms rather than every
+    * two seconds: the same rounds, four times as fast.
+    */
+  private val FastGrandpa = NodeTimings(grandpaGossipMillis = 250, grandpaFollowMillis = 500)
+
   private def network(count: Int, id: String, votes: Int => Boolean)(
       body: (IndexedSeq[JamNode], JamNode => Byte => Option[PeerStreamHandler]) => Unit
   ): Unit =
-    withNodes(count, id) { nodes =>
+    withNodes(count, id, FastGrandpa) { nodes =>
       author(nodes, 1 to 3)
       val services = nodes.zipWithIndex.map((n, i) => n -> n.enableGrandpa(Option.when(votes(i))(devKeys(i)))).toMap
       body(nodes, handlers(services))
@@ -63,7 +68,7 @@ class GrandpaServiceSpec extends AnyFunSuite with Matchers with LoopbackFixture:
   test("four of six voters finalize nothing") {
     network(4, "grandpa-minority", votes = _ => true) { (nodes, handlers) =>
       mesh(nodes, handlers)
-      Thread.sleep(8000) // several rounds
+      Thread.sleep(8 * FastGrandpa.grandpaGossipMillis) // several rounds
       nodes.foreach(_.chain.finalized.slot shouldBe 0L)
     }
   }

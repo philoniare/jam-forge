@@ -190,7 +190,9 @@ final class SyncService(
     misbehaved: (PeerConnection, Offence) => Unit = (_, _) => (),
     observer: SyncService.ImportObserver = SyncService.ImportObserver.none,
     scores: PeerScores = new PeerScores(),
-    telemetry: Option[Telemetry] = None
+    telemetry: Option[Telemetry] = None,
+    /** Blocks asked for in one CE 128 request. */
+    maxBlocksPerRequest: Int = SyncService.MaxBlocksPerRequest
 ) extends LazyLogging:
   import SyncCodec.*
 
@@ -541,8 +543,8 @@ final class SyncService(
     */
   private def blocksWanted(slot: Option[Long]): Int =
     slot match
-      case Some(s) => math.max(0L, math.min(s - chain.finalized.slot, SyncService.MaxBlocksPerRequest.toLong)).toInt
-      case None    => SyncService.MaxBlocksPerRequest
+      case Some(s) => math.max(0L, math.min(s - chain.finalized.slot, maxBlocksPerRequest.toLong)).toInt
+      case None    => maxBlocksPerRequest
 
   /** Fetch up to `maxBlocks` blocks descending (inclusive) from `from` on a fresh CE 128 stream
     * and import them oldest-first. The request waits on a fetch thread; the import runs on the import executor.
@@ -550,7 +552,7 @@ final class SyncService(
   private def requestAndImport(
       conn: PeerConnection,
       from: Hash,
-      maxBlocks: Int = SyncService.MaxBlocksPerRequest,
+      maxBlocks: Int = maxBlocksPerRequest,
       onDone: () => Unit = () => (),
       ascending: Boolean = false,
       announced: Boolean = false,
@@ -707,7 +709,7 @@ final class SyncService(
               finally room.release()
             }
             from = last
-            answer = fetch(peer, last, SyncService.MaxBlocksPerRequest, ascending = true, announced = false)
+            answer = fetch(peer, last, maxBlocksPerRequest, ascending = true, announced = false)
           case None =>
             more = false
             importExecutor.execute { () =>
@@ -736,7 +738,7 @@ final class SyncService(
     * head when the peer has nothing after our best head (see [[importFetched]]).
     */
   private def catchUpFrom(conn: PeerConnection, from: Hash): Unit =
-    if conn.isOpen then requestAndImport(conn, from, SyncService.MaxBlocksPerRequest, ascending = true)
+    if conn.isOpen then requestAndImport(conn, from, maxBlocksPerRequest, ascending = true)
 
   private def exchange(
       conn: PeerConnection,

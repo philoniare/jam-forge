@@ -68,7 +68,9 @@ final class RpcApi(
     submitBundle: (Int, Array[Byte]) => Either[String, Unit] = (_, _) => Left("this node takes no work-packages"),
     knownReport: Hash => Option[WorkReport] = _ => None,
     fetchSegments: (Hash, Seq[Int]) => Option[IndexedSeq[Array[Byte]]] = (_, _) => None,
-    slow: java.util.concurrent.Executor = (r: Runnable) => r.run()
+    slow: java.util.concurrent.Executor = (r: Runnable) => r.run(),
+    /** Blocks walked back from a header to tell a work-package's status. */
+    maxStatusWalk: Int = RpcApi.MaxStatusWalk
 ):
   import RpcApi.*
 
@@ -352,7 +354,7 @@ final class RpcApi(
     )
     val reportedHeight = chain.heightOf(reportedIn).getOrElse(headerHeight)
     val reported = Json.obj("Reported" -> Json.obj(fields*))
-    chainBetween(header, reportedHeight + 1, math.min(headerHeight, reportedHeight + MaxStatusWalk))
+    chainBetween(header, reportedHeight + 1, math.min(headerHeight, reportedHeight + maxStatusWalk))
       .toRight(cannotTell(s"the chain of block ${header.toHex} is not held back to its report"))
       .flatMap { later =>
         val outcomes = later.iterator.map(h => h -> availability(h, core, wp))
@@ -390,7 +392,7 @@ final class RpcApi(
       Iterator
         .iterate(Option(chain.best.hash))(_.flatMap(chain.parentHash))
         .takeWhile(_.isDefined)
-        .take(MaxStatusWalk)
+        .take(maxStatusWalk)
         .flatten
         .flatMap(h => chain.block(h).toList.flatMap(_.extrinsic.guarantees.map(_.report)))
         .find(r => Hashing.blake2b256(r.encode.toArray) == hash)

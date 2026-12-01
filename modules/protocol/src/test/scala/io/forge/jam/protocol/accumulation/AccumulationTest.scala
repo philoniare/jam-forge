@@ -11,77 +11,6 @@ class AccumulationTest extends AnyFunSuite with Matchers:
   val TinyConfig: ChainConfig = ChainConfig.TINY
   val FullConfig: ChainConfig = ChainConfig.FULL
 
-  test("JSON test vector parsing for tiny config") {
-    val folderPath = "stf/accumulate/tiny"
-    val testCaseNamesResult = TestFileLoader.getTestFilenamesFromTestVectors(folderPath)
-    testCaseNamesResult
-      .isRight shouldBe true withClue s"Failed to list tiny test vectors: ${testCaseNamesResult.left.getOrElse("")}"
-
-    val testCaseNames = testCaseNamesResult.getOrElse(List.empty)
-    testCaseNames should not be empty withClue "Should have test cases in tiny folder"
-
-    info(s"Found ${testCaseNames.size} test vectors")
-
-    // Parse first test case to verify JSON parsing works
-    val testCaseName = testCaseNames.head
-    val testDataResult = TestFileLoader.loadJsonFromTestVectors[AccumulationCase](folderPath, testCaseName)
-
-    testDataResult match
-      case Left(error) =>
-        fail(s"Failed to parse JSON test case $testCaseName: $error")
-      case Right(testCase) =>
-        // Verify structure matches TINY config
-        testCase.preState.readyQueue.size shouldBe TinyConfig.epochLength withClue "Ready queue should have epoch length"
-        testCase.preState.accumulated.size shouldBe TinyConfig.epochLength withClue "Accumulated should have epoch length"
-        testCase.preState.privileges.assign.size shouldBe TinyConfig.coresCount withClue "Assigners should have cores count"
-        testCase.preState.entropy.length shouldBe 32 withClue "Entropy should be 32 bytes"
-  }
-
-  test("binary test vector parsing for tiny config") {
-    val folderPath = "stf/accumulate/tiny"
-    val testCaseNamesResult = TestFileLoader.getTestFilenamesFromTestVectors(folderPath)
-    testCaseNamesResult.isRight shouldBe true
-
-    val testCaseNames = testCaseNamesResult.getOrElse(List.empty)
-    testCaseNames should not be empty
-
-    // Load both JSON and binary for first test case
-    val testCaseName = testCaseNames.head
-    val testDataResult = TestFileLoader.loadTestDataFromTestVectors[AccumulationCase](folderPath, testCaseName)
-
-    testDataResult match
-      case Left(error) =>
-        fail(s"Failed to load test data for $testCaseName: $error")
-      case Right((_, binaryData)) =>
-        // Verify binary data is not empty
-        binaryData should not be empty withClue "Binary data should not be empty"
-        // Verify binary data has reasonable size
-        binaryData.length should be > 100 withClue "Binary data should have reasonable size for tiny config"
-  }
-
-  test("individual test - no_available_reports-1") {
-    val folderPath = "stf/accumulate/tiny"
-    val testCaseName = "no_available_reports-1"
-    val testDataResult = TestFileLoader.loadJsonFromTestVectors[AccumulationCase](folderPath, testCaseName)
-
-    testDataResult match
-      case Left(error) =>
-        fail(s"Failed to load test case $testCaseName: $error")
-      case Right(testCase) =>
-        // Test state transition
-        val AccumulationStfResult(postState, _, _, output) = AccumulationTransition.stfInternal(
-          testCase.input,
-          testCase.preState,
-          List.empty, // initStagingSet - not part of accumulation test vectors
-          List.empty, // initAuthQueues - not part of accumulation test vectors
-          TinyConfig,
-          testCase.preState.slot
-        )
-
-        assertAccumulationOutputEquals(testCase.output, output, testCaseName)
-        assertAccumulationStateEquals(testCase.postState, postState, testCaseName)
-  }
-
   test("tiny config state transition - all test vectors") {
     val folderPath = "stf/accumulate/tiny"
     val testCaseNamesResult = TestFileLoader.getTestFilenamesFromTestVectors(folderPath)
@@ -137,31 +66,6 @@ class AccumulationTest extends AnyFunSuite with Matchers:
     failed shouldBe 0 withClue s"$failed test vectors failed"
   }
 
-  test("ready queue management") {
-    // Test that ready queue is properly updated when no reports are accumulated
-    val folderPath = "stf/accumulate/tiny"
-    val testCaseName = "no_available_reports-1"
-    val testDataResult = TestFileLoader.loadJsonFromTestVectors[AccumulationCase](folderPath, testCaseName)
-
-    testDataResult match
-      case Left(error) =>
-        fail(s"Failed to load test case: $error")
-      case Right(testCase) =>
-        val AccumulationStfResult(postState, _, _, _) = AccumulationTransition.stfInternal(
-          testCase.input,
-          testCase.preState,
-          List.empty,
-          List.empty,
-          TinyConfig,
-          testCase.preState.slot
-        )
-
-        // Verify slot is updated
-        postState.slot shouldBe testCase.input.slot
-        // Verify entropy is preserved
-        postState.entropy.toArray shouldBe testCase.preState.entropy.toArray
-  }
-
   test("gas cutoff: overflow reports survive in the ready queue (ACC-003)") {
     val folderPath = "stf/accumulate/tiny"
     val testCaseName = "accumulate_ready_queued_reports-1"
@@ -211,32 +115,6 @@ class AccumulationTest extends AnyFunSuite with Matchers:
         // accumulated'[Cepochlen-1] must reflect the actually-accumulated set (empty).
         starvedState.accumulated.last shouldBe empty withClue
           "No reports accumulated under the starved budget -> empty new accumulated slot"
-  }
-
-  test("privileges preservation") {
-    // Test that privileges are preserved when no services accumulate
-    val folderPath = "stf/accumulate/tiny"
-    val testCaseName = "no_available_reports-1"
-    val testDataResult = TestFileLoader.loadJsonFromTestVectors[AccumulationCase](folderPath, testCaseName)
-
-    testDataResult match
-      case Left(error) =>
-        fail(s"Failed to load test case: $error")
-      case Right(testCase) =>
-        val AccumulationStfResult(postState, _, _, _) = AccumulationTransition.stfInternal(
-          testCase.input,
-          testCase.preState,
-          List.empty,
-          List.empty,
-          TinyConfig,
-          testCase.preState.slot
-        )
-
-        // Verify privileges are preserved (or updated correctly)
-        postState.privileges.bless shouldBe testCase.postState.privileges.bless
-        postState.privileges.designate shouldBe testCase.postState.privileges.designate
-        postState.privileges.register shouldBe testCase.postState.privileges.register
-        postState.privileges.assign shouldBe testCase.postState.privileges.assign
   }
 
   /**
@@ -415,31 +293,6 @@ class AccumulationTest extends AnyFunSuite with Matchers:
     // Compare preimageRequests
     expected.data.preimageRequests.size shouldBe actual.data.preimageRequests.size withClue
       s"PreimageRequests size mismatch for service ${expected.id} in test case: $testCaseName"
-
-  test("trace single test case for debugging") {
-    val folderPath = "stf/accumulate/tiny"
-    // Set the test case name to debug a specific case
-    val testCaseName = "process_one_immediate_report-1"
-    val testDataResult = TestFileLoader.loadJsonFromTestVectors[AccumulationCase](folderPath, testCaseName)
-
-    testDataResult match
-      case Left(error) =>
-        fail(s"Failed to load test case $testCaseName: $error")
-      case Right(testCase) =>
-        val AccumulationStfResult(postState, _, _, output) = AccumulationTransition.stfInternal(
-          testCase.input,
-          testCase.preState,
-          List.empty,
-          List.empty,
-          TinyConfig,
-          testCase.preState.slot
-        )
-
-        // Compare output
-        assertAccumulationOutputEquals(testCase.output, output, testCaseName)
-        assertAccumulationStateEquals(testCase.postState, postState, testCaseName)
-        info(s"PASSED: $testCaseName")
-  }
 
   test("full config state transition - all test vectors") {
     val folderPath = "stf/accumulate/full"

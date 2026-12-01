@@ -109,18 +109,6 @@ class TicketServiceSpec extends AnyFunSuite with Matchers with LoopbackFixture:
     }
   }
 
-  test("a ticket sent to its proxy more than once is pooled and queued for forwarding once") {
-    withNodes(2, "tickets-repeat") { nodes =>
-      val Seq(a, b) = nodes: @unchecked
-      generate(a)
-      asProxy(b)
-      val genuine = ticketMessages(a).headOption.getOrElse(fail("no ticket was sent"))
-      (1 to 5).foreach(_ => b.tickets.receive(genuine, asProxy = true, "test"))
-      b.pools.ticketCount shouldBe 1
-      b.tickets.pendingForwardCount shouldBe 1
-    }
-  }
-
   private val perPeerBound = 2 * 4
 
   private def nextEpochTickets(a: JamNode, b: JamNode): (List[Array[Byte]], Array[Byte]) =

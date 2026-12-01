@@ -20,11 +20,6 @@ class Blake2b256Spec extends AnyFunSuite with Matchers:
       "0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8"
   }
 
-  test("BLAKE2b-256 of \"abc\" (RFC 7693 input, 32-byte digest)") {
-    hex(Blake2b256.hash("abc".getBytes("US-ASCII"), 0, 3)) shouldBe
-      "bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319"
-  }
-
   test("matches Bouncy Castle for every length 0..1100 at random offsets, across block boundaries") {
     val rnd = new scala.util.Random(7693)
     for

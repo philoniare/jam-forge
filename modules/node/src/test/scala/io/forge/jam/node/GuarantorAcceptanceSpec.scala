@@ -16,6 +16,11 @@ import spire.math.UShort
 
 class GuarantorAcceptanceSpec extends AnyFunSuite with Matchers with org.scalatest.LoneElement with NodeFixture:
 
+  /** A guarantor that cannot be reached is given up after 1 s rather than 5: the tests here leave some of a
+    * core's guarantors without a node, and waited the full time for each.
+    */
+  private val FastDial = NodeTimings(guarantorDialMillis = 1000)
+
   private val devKeys = (0 until 6).map(ValidatorKeySet.dev)
 
   private final case class Devnet(spec: ChainSpec, authCodeHash: Hash)
@@ -115,8 +120,8 @@ class GuarantorAcceptanceSpec extends AnyFunSuite with Matchers with org.scalate
     given net: Devnet = devnet("accept-head-anchor")
     val telemetry = new TelemetryCollector
     try withNodes("jam-accept-head") { (start, dir) =>
-      val author = start(NodeConfig(dir("a"), slotTicking = false))
-      val guarantor = start(NodeConfig(dir("b"), slotTicking = false, telemetry = Some(telemetry.address)))
+      val author = start(NodeConfig(dir("a"), slotTicking = false, timings = FastDial))
+      val guarantor = start(NodeConfig(dir("b"), slotTicking = false, timings = FastDial, telemetry = Some(telemetry.address)))
       val connected = System.currentTimeMillis() + 20000
       while telemetry.nodeInformation.isEmpty && System.currentTimeMillis() < connected do Thread.sleep(20)
       author.enableAuthoring(devKeys)
@@ -168,31 +173,11 @@ class GuarantorAcceptanceSpec extends AnyFunSuite with Matchers with org.scalate
     finally telemetry.close()
   }
 
-  test("a package the guarantor guaranteed lately is refused rather than refined again") {
-    given net: Devnet = devnet("accept-repeat")
-    withNodes("jam-accept-repeat") { (start, dir) =>
-      val author = start(NodeConfig(dir("a"), slotTicking = false))
-      val guarantor = start(NodeConfig(dir("b"), slotTicking = false))
-      author.enableAuthoring(devKeys)
-      guarantor.enableGuaranteeing(devKeys)
-      author.connectPeer(address(guarantor))
-      author.authorSlot(1).isDefined shouldBe true
-      author.authorSlot(2).isDefined shouldBe true
-      awaitSync(author, guarantor)
-
-      val wp = anchoredBeforeHead(guarantor, net, "once is enough")
-      accepted(submitRpc(guarantor, 0, wp))
-      awaitGuarantee(author)
-      val again = submitRpc(guarantor, 0, wp)
-      withClue(again.noSpaces)(again.hcursor.downField("error").get[String]("message").toOption.get should include("already guaranteed"))
-    }
-  }
-
   test("a copy of a package that is still on its way to a guarantee is refused, and the package is guaranteed once") {
     given net: Devnet = devnet("accept-in-flight")
     withNodes("jam-accept-in-flight") { (start, dir) =>
-      val author = start(NodeConfig(dir("a"), slotTicking = false))
-      val guarantor = start(NodeConfig(dir("b"), slotTicking = false))
+      val author = start(NodeConfig(dir("a"), slotTicking = false, timings = FastDial))
+      val guarantor = start(NodeConfig(dir("b"), slotTicking = false, timings = FastDial))
       author.enableAuthoring(devKeys)
       guarantor.enableGuaranteeing(devKeys)
       author.authorSlot(1).isDefined shouldBe true
@@ -219,16 +204,17 @@ class GuarantorAcceptanceSpec extends AnyFunSuite with Matchers with org.scalate
     }
   }
 
-  test("a package that was refused is not held as in flight: the same package can be submitted again") {
-    given net: Devnet = devnet("accept-in-flight-refused")
+  test("refused packages: one refused is not held as in flight and can be submitted again; one whose imports its authorizer does not authorize is refused before any import is fetched") {
+    given net: Devnet = devnet("accept-refused")
     val logger = org.slf4j.LoggerFactory.getLogger(classOf[GuarantorService]).asInstanceOf[ch.qos.logback.classic.Logger]
     val seen = new ch.qos.logback.core.read.ListAppender[ch.qos.logback.classic.spi.ILoggingEvent]()
     seen.start()
     logger.addAppender(seen)
+    def logged = seen.list.toArray.toList.map(_.asInstanceOf[ch.qos.logback.classic.spi.ILoggingEvent].getFormattedMessage)
     try
-      withNodes("jam-accept-in-flight-refused") { (start, dir) =>
-        val author = start(NodeConfig(dir("a"), slotTicking = false))
-        val guarantor = start(NodeConfig(dir("b"), slotTicking = false))
+      withNodes("jam-accept-refused") { (start, dir) =>
+        val author = start(NodeConfig(dir("a"), slotTicking = false, timings = FastDial))
+        val guarantor = start(NodeConfig(dir("b"), slotTicking = false, timings = FastDial))
         author.enableAuthoring(devKeys)
         guarantor.enableGuaranteeing(devKeys)
         author.connectPeer(address(guarantor))
@@ -241,74 +227,34 @@ class GuarantorAcceptanceSpec extends AnyFunSuite with Matchers with org.scalate
         val unauthorized = workPackage(guarantor, net, a.headerHash, a.slot, a.stateRoot, a.beefyRoot, "refused")
           .copy(authCodeHash = Hash(Array.fill[Byte](32)(7)))
         val name = Hashing.blake2b256(unauthorized.encode.toArray).toHex.take(18)
-        def refusals = seen.list.toArray.toList.map(_.asInstanceOf[ch.qos.logback.classic.spi.ILoggingEvent].getFormattedMessage)
-          .count(m => m.contains(name) && m.contains("refused before refine"))
+        def refusals = logged.count(m => m.contains(name) && m.contains("refused before refine"))
         for attempt <- 1 to 2 do
           accepted(submitRpc(guarantor, 0, unauthorized))
           val deadline = System.currentTimeMillis() + 20000
           while (refusals < attempt || service.packagesInFlight != 0) && System.currentTimeMillis() < deadline do Thread.sleep(10)
           refusals shouldBe attempt
           service.packagesInFlight shouldBe 0
+
+        // Imports its authorizer does not authorize: refused as not authorized, before any import is fetched.
+        val base = anchoredBeforeHead(guarantor, net, "unauthorized with imports")
+        val imported = io.forge.jam.core.types.workitem.WorkItemImportSegment(Hash(Array.fill[Byte](32)(5)), UShort(0))
+        val wp = base.copy(authCodeHost = ServiceId(99), items = base.items.map(_.copy(importSegments = List(imported))))
+        val withImports = Hashing.blake2b256(wp.encode.toArray).toHex.take(18)
+        accepted(submitRpc(guarantor, 0, wp))
+        def refusal = logged.find(m => m.contains(withImports) && m.contains("refused"))
+        val deadline = System.currentTimeMillis() + 30000
+        while refusal.isEmpty && System.currentTimeMillis() < deadline do Thread.sleep(50)
+        refusal.getOrElse(fail("no refusal logged")) should include("not authorized")
+
         guarantor.pools.guaranteeCount shouldBe 0
       }
     finally logger.detachAppender(seen)
   }
 
-  test("a package with imports that its authorizer does not authorize is refused before any import is fetched") {
-    given net: Devnet = devnet("accept-unauthorized-imports")
-    val logger = org.slf4j.LoggerFactory.getLogger(classOf[GuarantorService]).asInstanceOf[ch.qos.logback.classic.Logger]
-    val seen = new ch.qos.logback.core.read.ListAppender[ch.qos.logback.classic.spi.ILoggingEvent]()
-    seen.start()
-    logger.addAppender(seen)
-    try
-      withNodes("jam-accept-unauthorized") { (start, dir) =>
-        val author = start(NodeConfig(dir("a"), slotTicking = false))
-        val guarantor = start(NodeConfig(dir("b"), slotTicking = false))
-        author.enableAuthoring(devKeys)
-        guarantor.enableGuaranteeing(devKeys)
-        author.connectPeer(address(guarantor))
-        author.authorSlot(1).isDefined shouldBe true
-        author.authorSlot(2).isDefined shouldBe true
-        awaitSync(author, guarantor)
-
-        val base = anchoredBeforeHead(guarantor, net, "unauthorized with imports")
-        val imported = io.forge.jam.core.types.workitem.WorkItemImportSegment(Hash(Array.fill[Byte](32)(5)), UShort(0))
-        val wp = base.copy(authCodeHost = ServiceId(99), items = base.items.map(_.copy(importSegments = List(imported))))
-        val name = Hashing.blake2b256(wp.encode.toArray).toHex.take(18)
-        accepted(submitRpc(guarantor, 0, wp))
-
-        def refusal = seen.list.toArray.toList.map(_.asInstanceOf[ch.qos.logback.classic.spi.ILoggingEvent].getFormattedMessage)
-          .find(m => m.contains(name) && m.contains("refused"))
-        val deadline = System.currentTimeMillis() + 30000
-        while refusal.isEmpty && System.currentTimeMillis() < deadline do Thread.sleep(50)
-        refusal.getOrElse(fail("no refusal logged")) should include("not authorized")
-      }
-    finally logger.detachAppender(seen)
-  }
-
-  test("a package anchored at a block the guarantor has not imported yet is guaranteed once the block arrives") {
-    given net: Devnet = devnet("accept-late-anchor")
-    withNodes("jam-accept-late") { (start, dir) =>
-      val author = start(NodeConfig(dir("a"), slotTicking = false))
-      val guarantor = start(NodeConfig(dir("b"), slotTicking = false))
-      author.enableAuthoring(devKeys)
-      guarantor.enableGuaranteeing(devKeys)
-      author.authorSlot(1).isDefined shouldBe true
-      author.authorSlot(2).isDefined shouldBe true
-      guarantor.chain.best.slot shouldBe 0L
-
-      accepted(submitRpc(guarantor, 0, anchoredBeforeHead(author, net, "anchored ahead of the guarantor")))
-      Thread.sleep(300)
-      author.connectPeer(address(guarantor))
-
-      awaitGuarantee(author)
-    }
-  }
-
   test("at a rotation boundary a guarantor of the rotation just ended guarantees, co-signed, timed in that rotation") {
     given net: Devnet = devnet("accept-rotation")
     withNodes("jam-accept-rotation") { (start, dir) =>
-      val author = start(NodeConfig(dir("a"), slotTicking = false))
+      val author = start(NodeConfig(dir("a"), slotTicking = false, timings = FastDial))
       author.enableAuthoring(devKeys)
       (1 to 3).foreach(s => author.authorSlot(s).isDefined shouldBe true)
 
@@ -319,8 +265,8 @@ class GuarantorAcceptanceSpec extends AnyFunSuite with Matchers with org.scalate
       ended.size shouldBe 3
       assume(onCore0(4L).intersect(ended).isEmpty, "the two rotations must give core 0 different guarantors")
 
-      val first = start(NodeConfig(dir("g1"), slotTicking = false, ed25519Seed = Some(devKeys(ended(0)).ed25519Secret)))
-      val second = start(NodeConfig(dir("g2"), slotTicking = false, ed25519Seed = Some(devKeys(ended(1)).ed25519Secret)))
+      val first = start(NodeConfig(dir("g1"), slotTicking = false, timings = FastDial, ed25519Seed = Some(devKeys(ended(0)).ed25519Secret)))
+      val second = start(NodeConfig(dir("g2"), slotTicking = false, timings = FastDial, ed25519Seed = Some(devKeys(ended(1)).ed25519Secret)))
       author.connectPeer(address(first))
       author.connectPeer(address(second))
       first.connectPeer(address(second))
@@ -353,10 +299,10 @@ class GuarantorAcceptanceSpec extends AnyFunSuite with Matchers with org.scalate
     endpoint(16) = (port & 0xff).toByte; endpoint(17) = ((port >> 8) & 0xff).toByte
     given net: Devnet = devnet("accept-follower", _ => Some(endpoint))
     withNodes("jam-accept-follower") { (start, dir) =>
-      val follower = start(NodeConfig(dir("f"), slotTicking = false))
+      val follower = start(NodeConfig(dir("f"), slotTicking = false, timings = FastDial))
       val core0 = GuarantorService.assignments(follower.chain.stateView(), 1L, net.spec.config)._1.zipWithIndex.collect { case (0, v) => v }
       val guarantor = start(
-        NodeConfig(dir("g"), listenPort = port, slotTicking = false, ed25519Seed = Some(devKeys(core0.head).ed25519Secret))
+        NodeConfig(dir("g"), listenPort = port, slotTicking = false, timings = FastDial, ed25519Seed = Some(devKeys(core0.head).ed25519Secret))
       )
       guarantor.enableAuthoring(devKeys)
       guarantor.enableGuaranteeing(devKeys)

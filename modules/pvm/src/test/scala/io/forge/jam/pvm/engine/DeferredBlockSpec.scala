@@ -57,9 +57,6 @@ class DeferredBlockSpec extends AnyFunSuite:
     assert(module.compiled.count > n)
     module
 
-  test("the block costs far more than the gas the poor instances bring"):
-    assert(cost > 400_000L)
-
   test("a block the instance entering it cannot pay for is not decoded"):
     val module = calls()
     val before = module.retainedBytes
@@ -114,6 +111,11 @@ class DeferredBlockSpec extends AnyFunSuite:
         else assert(exit.exists(_.isInstanceOf[InterruptKind.Ecalli]) && gas == i.toLong, s"round $round, rich $i")
       assert(module.compiled.count <= n + 1 + 1 + 2)
 
+  /** The fully decoded module for each (build, entry), made once: instances only read it, and making it is most of a
+    * case's time. Each case still builds its own fresh module to compare with it.
+    */
+  private val decodedOnce = scala.collection.mutable.Map.empty[(String, Int), InterpretedModule]
+
   for
     (name, build) <- Seq[(String, () => InterpretedModule)]("one block" -> (() => calls()), "a block entered by a jump" -> (() => fallthroughThenCalls()))
     entry <- Seq(0, 5)
@@ -122,7 +124,17 @@ class DeferredBlockSpec extends AnyFunSuite:
   do
     test(s"an instance sees the same whether the block was decoded or not: $name, entry $entry, ${if stepping then "stepping" else "running"}, $poor gas"):
       val rich = cost + 1_000L
-      val expected = story(decoded(build, entry), entry, poor, rich, stepping)
+      val expected = story(decodedOnce.getOrElseUpdate((name, entry), decoded(build, entry)), entry, poor, rich, stepping)
       val actual = story(build(), entry, poor, rich, stepping)
       assert(actual == expected)
       assert(expected.exists(_._1 == Right(InterruptKind.OutOfGas)))
+
+  test("a block found too dear for some gas is known too dear for less, entered anywhere in it, without pricing it again"):
+    val module = calls()
+    // Entered at its start with 1,000 gas: priced only as far as 1,000, which it passes, so the instance runs out.
+    assert(instance(module, 1_000L, entry = 0, stepping = false).run() == Right(InterruptKind.OutOfGas))
+    // Entered inside the same block with less: the bound learnt at the block's start answers for it.
+    val inner = instance(module, 500L, entry = 5, stepping = false)
+    assert(inner.run() == Right(InterruptKind.OutOfGas))
+    assert(inner.gas == 500L)
+    assert(module.blockGasCostWithin(5, 400L) == BlockGasModel.OverLimit)

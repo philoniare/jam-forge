@@ -35,7 +35,7 @@ class DuplicateConnectionSpec extends AnyFunSuite with Matchers with NodeFixture
     var nodes: List[JamNode] = Nil
     try
       nodes = dirs.zip(List(first, second)).map { (dir, keys) =>
-        new JamNode(spec, NodeConfig(dataDir = dir, slotTicking = false, ed25519Seed = Some(keys.ed25519Secret))).start()
+        new JamNode(spec, NodeConfig(dataDir = dir, slotTicking = false, ed25519Seed = Some(keys.ed25519Secret), timings = Grace)).start()
       }
       f(nodes(0), nodes(1))
     finally
@@ -43,6 +43,12 @@ class DuplicateConnectionSpec extends AnyFunSuite with Matchers with NodeFixture
       dirs.foreach(d => Files.walk(d).sorted(java.util.Comparator.reverseOrder()).forEach(p => Files.deleteIfExists(p)))
 
   private def address(node: JamNode) = new InetSocketAddress("127.0.0.1", node.listenPort)
+
+  /** The preferred initiator's grace is 1 s here rather than JAMNP-S's 5 s, and an accepted connection waits 0.3 s
+    * rather than 3 s for its initiator's UP 0: the rules are the same, and the connectivity loop still runs its
+    * course within the wait.
+    */
+  private val Grace = NodeTimings(preferredInitiatorGraceMillis = 1000L, upZeroGraceMillis = 300L)
 
   test("both sides dial at once: the preferred initiator's connection is the one kept") {
     withPair { (preferred, other) =>
@@ -58,7 +64,7 @@ class DuplicateConnectionSpec extends AnyFunSuite with Matchers with NodeFixture
   test("the other side dials after the grace period: its connection replaces the preferred initiator's") {
     withPair { (preferred, other) =>
       val old = preferred.connectPeer(address(other))
-      Thread.sleep(Connectivity.PreferredInitiatorGraceMillis + 300)
+      Thread.sleep(Grace.preferredInitiatorGraceMillis + 300)
       old.isOpen shouldBe true
       // It would not dial if it still had the first connection: here it does, as a node does whose peer was
       // frozen and still believes in a connection that timed out long ago on this side.

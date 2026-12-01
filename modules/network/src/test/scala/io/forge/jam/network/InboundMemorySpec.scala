@@ -128,7 +128,9 @@ class InboundMemorySpec extends AnyFunSuite with Matchers:
         stream
       }
       eventually("the frames begun to be counted")(server.node.heldInboundBytes == 40L * 14)
-      begun.foreach(_.stillOpen shouldBe true)
+      // One wait for all forty: each is then checked open after the same 300 ms that stillOpen gives one stream.
+      Thread.sleep(300)
+      begun.foreach(_.ended.getCount shouldBe 1L)
 
       val whole = open(server.connect(busy), StreamKind.WorkPackageSubmission)
       whole.stream.send(new Array[Byte](900 * KiB))

@@ -221,6 +221,10 @@ private[node] final class PeerConnectivity(
         validatorDials.put(k, new ValidatorDial(k.toArray, address))
     }
 
+  /** The validators this node keeps a connection to, with the address it dials each at. */
+  private[node] def dialAddresses: Map[JamBytes, InetSocketAddress] =
+    validatorDials.values.toArray(Array.empty[ValidatorDial]).iterator.map(d => JamBytes(d.key) -> d.address).toMap
+
   private val upkeeper = threads.single("jam-upkeep")
   private val upkeepRunning = new java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -249,7 +253,7 @@ private[node] final class PeerConnectivity(
       if liveConnectionTo(d.key).nonEmpty then d.disconnectedSince = now
       else if !d.inFlight && now >= d.nextAttemptMillis &&
         (Connectivity.isPreferredInitiator(self, d.key) ||
-          now - d.disconnectedSince >= Connectivity.PreferredInitiatorGraceMillis)
+          now - d.disconnectedSince >= nodeConfig.timings.preferredInitiatorGraceMillis)
       then
         d.inFlight = true
         dialer.execute { () =>
@@ -270,7 +274,7 @@ private[node] final class PeerConnectivity(
       val wanted = announcementWanted(c.peerKey)
       val open = sync.hasAnnouncementStream(c)
       val since = connectedAt.computeIfAbsent(c, _ => now)
-      if wanted && !open && (c.initiator || now - since >= JamNode.UpZeroGraceMillis) then
+      if wanted && !open && (c.initiator || now - since >= nodeConfig.timings.upZeroGraceMillis) then
         connectedAt.put(c, now)
         dialer.execute(() =>
           try sync.openAnnouncementStream(c): Unit
@@ -302,7 +306,10 @@ private[node] final class PeerConnectivity(
       val (preferred, others) = same.partition(_.initiator == weInitiate)
       val latest = others.maxBy(_.openedAtMillis)
       val closing =
-        if Connectivity.laterDialReplaces(preferred.map(_.openedAtMillis).max, latest.openedAtMillis) then
+        if Connectivity.laterDialReplaces(
+            preferred.map(_.openedAtMillis).max, latest.openedAtMillis, nodeConfig.timings.preferredInitiatorGraceMillis
+          )
+        then
           logger.info(s"connection to ${JamNode.hex(key).take(16)} replaced by the one its peer dialed since")
           preferred ++ others.filter(_ ne latest)
         else others
@@ -332,7 +339,7 @@ private[node] final class PeerConnectivity(
       address: InetSocketAddress,
       expectedEd25519: Option[Array[Byte]] = None
   ): PeerConnection =
-    val conn = network.connect(address).get(10, java.util.concurrent.TimeUnit.SECONDS)
+    val conn = network.connect(address).get(nodeConfig.timings.dialTimeoutMillis, java.util.concurrent.TimeUnit.MILLISECONDS)
     expectedEd25519.foreach { expected =>
       JamNode.verifyPeerKey(expected, conn.peerKey) match
         case Left(msg) =>

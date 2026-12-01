@@ -21,7 +21,9 @@ final class GrandpaService(
     sync: SyncService,
     distribution: DistributionService,
     keys: Option[ValidatorKeySet],
-    gossipMillis: Long = 1000L,
+    gossipMillis: Long = GrandpaService.GossipMillis,
+    /** How often the voter looks at what its peers have finalized. */
+    followMillis: Long = GrandpaService.FollowMillis,
     /** We vote only for blocks we judge audited. */
     audited: Hash => Boolean = _ => true,
     serving: InboundWork = InboundWork.direct,
@@ -255,7 +257,7 @@ final class GrandpaService(
       gossipMillis / 4,
       TimeUnit.MILLISECONDS
     )
-    exec.scheduleAtFixedRate(followTask(followPeers()), 2, 2, TimeUnit.SECONDS)
+    exec.scheduleAtFixedRate(followTask(followPeers()), followMillis, followMillis, TimeUnit.MILLISECONDS)
 
   def shutdown(): Unit = exec.shutdownNow()
 
@@ -595,6 +597,12 @@ final class GrandpaService(
     }
 
 object GrandpaService:
+
+  /** Vote resend period; the voter steps four times per period. */
+  val GossipMillis: Long = 1000L
+
+  /** How often the voter looks at what its peers have finalized. */
+  val FollowMillis: Long = 2000L
 
   val ForwardPeersPerStall: Int = 4
 

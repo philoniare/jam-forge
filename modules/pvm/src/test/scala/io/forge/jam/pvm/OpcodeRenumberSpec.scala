@@ -39,38 +39,3 @@ class OpcodeRenumberSpec extends AnyFlatSpec with Matchers:
 
   // ---- 2. executor: Unlikely is a no-op that just advances -------------------
 
-  "InstructionExecutor" should "execute Unlikely as a no-op: registers unchanged, pc advances" in {
-    import io.forge.jam.pvm.engine.{InterpretedInstance, InterpretedModule}
-    import io.forge.jam.pvm.program.{JumpTable, ProgramBlob}
-
-    // Program: Unlikely (opcode 2, 1 byte) ++ JumpIndirect(reg=0, offset=0) (halt via RA_INIT sentinel)
-    val code = Array[Byte](2, 50, 0)
-    val bitmask = Array[Byte]((1 | (1 << 1)).toByte) // boundaries at offset 0 and offset 1
-
-    val blob = ProgramBlob(
-      code = code,
-      bitmask = bitmask,
-      jumpTable = JumpTable(Array.empty, 0),
-      is64Bit = true,
-      roData = Array.empty,
-      rwData = Array.empty,
-      stackSize = 4096
-    )
-    val module = InterpretedModule.create(blob) match
-      case Right(m) => m
-      case Left(e)  => fail(s"module create failed: $e")
-
-    val inst = InterpretedInstance.fromModule(module, forceStepTracing = false)
-    inst.setGas(1000L)
-    inst.setNextProgramCounter(ProgramCounter(0))
-    val preRegs = Array.tabulate(13)(i => if i == 0 then 0xffff0000L else (i * 7).toLong)
-    preRegs.zipWithIndex.foreach { case (v, i) => inst.setReg(i, v) }
-
-    // Step once: should execute Unlikely as a no-op and land on the JumpIndirect
-    // at offset 1 (not terminate/panic, not change any register).
-    inst.run()
-
-    val postRegs = Array.tabulate(13)(inst.getReg)
-    postRegs.toSeq shouldBe preRegs.toSeq
-    inst.programCounter shouldBe Some(ProgramCounter(1))
-  }

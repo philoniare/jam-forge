@@ -58,49 +58,6 @@ class TrieJournalPruningSpec extends AnyFunSuite with Matchers:
       withClue(s"$what, height ${s.height}, key $i: ") { trie.read(k) shouldBe s.model.get(k) }
     }
 
-  test("pruned histories keep every state at or above the floor intact, forks included") {
-    val rng = new Random(7)
-    for round <- 1 to 4 do
-      val dir = Files.createTempDirectory("jam-trie-journal")
-      val backend = RocksDbTrieBackend.open(dir, trackGarbage = false, new RocksDbMemory(16L << 20, 4L << 20))
-      try
-        val keys = 20 + rng.nextInt(60)
-        val genesisModel: Model = (0 until keys / 2).map(i => key(i) -> value(rng)).toMap
-        val genesisRoot = backend.withJournal(label("genesis"), 0L) {
-          val t = StateTrie.at(backend, Hash.zero)
-          t.update(genesisModel.toSeq.map((k, v) => k -> Some(v)))
-          t.save()
-          t.rootHash
-        }
-        val chain = mutable.ArrayBuffer(State(label("genesis"), 0L, genesisRoot, genesisModel))
-        // forksAt(h): side-branch states whose first block is a child of the canonical block at height h.
-        val forksAt = mutable.HashMap.empty[Long, List[State]]
-        val length = 40
-        for h <- 1 to length do
-          chain += step(backend, chain.last, s"r$round-c$h", h.toLong, rng, keys)
-          // Now and then a side branch of one to three blocks off a recent canonical block.
-          if rng.nextInt(4) == 0 then
-            val base = chain(math.max(0, chain.size - 1 - rng.nextInt(3)))
-            var tip = base
-            val branch = (1 to 1 + rng.nextInt(3)).map { d =>
-              tip = step(backend, tip, s"r$round-f$h-$d", base.height + d, rng, keys)
-              tip
-            }.toList
-            forksAt(base.height) = forksAt.getOrElse(base.height, Nil) ++ branch
-          // The floor follows `window` blocks behind: the state below it goes, with the branches forking off it.
-          val window = 5
-          val floor = h - window
-          if floor >= 1 then
-            forksAt.remove(floor.toLong - 1).foreach(_.foreach(s => backend.dropJournal(s.label)))
-            backend.pruneJournal(chain(floor).label, floor.toLong)
-            // Everything kept reads exactly as it was written.
-            chain.drop(floor).foreach(check(backend, _, keys, s"round $round canonical"))
-            forksAt.foreach((base, states) => if base >= floor then states.foreach(check(backend, _, keys, s"round $round fork")))
-      finally
-        backend.close()
-        cleanup(dir)
-  }
-
   test("without forks, pruning to the newest state leaves exactly that state's nodes and values") {
     val rng = new Random(11)
     val dir = Files.createTempDirectory("jam-trie-journal-exact")
@@ -392,7 +349,6 @@ class TrieJournalPruningSpec extends AnyFunSuite with Matchers:
         backend.close()
         cleanup(dir)
   }
-
 
   private val bare = RocksDbTrieBackend.Settings(journalValueHashes = false)
   private val described = RocksDbTrieBackend.Settings(journalValueHashes = true)

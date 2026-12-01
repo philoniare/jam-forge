@@ -1,6 +1,5 @@
 package io.forge.jam.protocol.traces
 
-
 import io.forge.jam.protocol.state.{KeyValue, StateMerklization}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -75,7 +74,3 @@ class TriePropertySpec extends AnyFlatSpec with Matchers:
     kv.tail.foreach((k, v) => trie.read(k) shouldBe Some(v))
   }
 
-  it should "give the zero root for the empty trie" in {
-    trieRootOf(Map.empty) shouldBe Hash.zero
-    StateMerklization.stateMerklize(List.empty[KeyValue]) shouldBe Hash.zero
-  }

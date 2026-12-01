@@ -22,6 +22,11 @@ import spire.math.UShort
   */
 class DevnetCoSignSpec extends AnyFunSuite with Matchers with NodeFixture:
 
+  /** A guarantor that cannot be reached is given up after 1 s rather than 5: the tests here leave some of a
+    * core's guarantors without a node, and waited the full time for each.
+    */
+  private val FastDial = NodeTimings(guarantorDialMillis = 1000)
+
   private val devKeys = (0 until 6).map(ValidatorKeySet.dev)
 
   test("two single-key guarantors co-sign a report via CE 134") {
@@ -46,7 +51,7 @@ class DevnetCoSignSpec extends AnyFunSuite with Matchers with NodeFixture:
     val dirs = Seq("jam-cosign-a", "jam-cosign-b", "jam-cosign-c").map(tempDir)
     var nodes: Seq[JamNode] = Nil
     try
-      val nodeA = new JamNode(spec, NodeConfig(dataDir = dirs(0), slotTicking = false)).start()
+      val nodeA = new JamNode(spec, NodeConfig(dataDir = dirs(0), slotTicking = false, timings = FastDial)).start()
       nodes = Seq(nodeA)
       nodeA.enableAuthoring(devKeys)
       nodeA.authorSlot(1).isDefined shouldBe true
@@ -63,7 +68,7 @@ class DevnetCoSignSpec extends AnyFunSuite with Matchers with NodeFixture:
       def guarantorNode(dir: Path, validator: Int): JamNode =
         val node = new JamNode(
           spec,
-          NodeConfig(dataDir = dir, slotTicking = false, ed25519Seed = Some(devKeys(validator).ed25519Secret))
+          NodeConfig(dataDir = dir, slotTicking = false, timings = FastDial, ed25519Seed = Some(devKeys(validator).ed25519Secret))
         ).start()
         nodes = nodes :+ node
         node
@@ -179,7 +184,7 @@ class DevnetCoSignSpec extends AnyFunSuite with Matchers with NodeFixture:
     val telemetry = new TelemetryCollector
     var nodes: Seq[JamNode] = Nil
     try
-      val author = new JamNode(spec, NodeConfig(dataDir = dirs(0), slotTicking = false)).start()
+      val author = new JamNode(spec, NodeConfig(dataDir = dirs(0), slotTicking = false, timings = FastDial)).start()
       nodes = Seq(author)
       author.enableAuthoring(devKeys)
       author.authorSlot(1).isDefined shouldBe true
@@ -188,14 +193,14 @@ class DevnetCoSignSpec extends AnyFunSuite with Matchers with NodeFixture:
       core0.size should be >= 2
       val requester = new JamNode(
         spec,
-        NodeConfig(dataDir = dirs(1), slotTicking = false, ed25519Seed = Some(devKeys(core0(0)).ed25519Secret))
+        NodeConfig(dataDir = dirs(1), slotTicking = false, timings = FastDial, ed25519Seed = Some(devKeys(core0(0)).ed25519Secret))
       ).start()
       nodes = nodes :+ requester
       val coSigner = new JamNode(
         spec,
         NodeConfig(
           dataDir = dirs(2),
-          slotTicking = false,
+          slotTicking = false, timings = FastDial,
           ed25519Seed = Some(devKeys(core0(1)).ed25519Secret),
           telemetry = Some(telemetry.address)
         )

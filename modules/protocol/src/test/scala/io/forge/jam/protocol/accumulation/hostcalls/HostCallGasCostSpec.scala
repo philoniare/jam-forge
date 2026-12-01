@@ -130,59 +130,23 @@ class HostCallGasCostSpec extends HostCallTestBase:
   // fetch (2): per-selector case table, cases 0/2/14/15/otherwise
   // ===========================================================================
 
-  test("FETCH (2) case 0 (constants): c=390, l=0 -> no fnmemgas term") {
+  test("FETCH (2): the gas of each selector case, 0 / 2 / 14 / 15 / otherwise") {
     val context = createTestContext()
     val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
     val instance = createMockInstance()
-
-    instance.setReg(10, 0L) // selector
-    instance.setReg(9, 500L) // z — irrelevant since l=0
-    hostCalls.getGasCost(HostCall.FETCH, instance) shouldBe 390L
-  }
-
-  test("FETCH (2) case 2 (auth trace): c=80, l=96") {
-    val context = createTestContext()
-    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
-
-    instance.setReg(10, 2L)
-    // fnmemgas(96, 10) = ceil(96*10/1024) = ceil(960/1024) = 1
-    instance.setReg(9, 10L)
-    hostCalls.getGasCost(HostCall.FETCH, instance) shouldBe (80L + 1L)
-  }
-
-  test("FETCH (2) case 14 (accumulate items / ALL_OPERANDS): c=287, l=400") {
-    val context = createTestContext()
-    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
-
-    instance.setReg(10, 14L)
-    // fnmemgas(400, 100) = ceil(40000/1024) = 40 (39.06.. rounds up)
-    instance.setReg(9, 100L)
-    hostCalls.getGasCost(HostCall.FETCH, instance) shouldBe (287L + 40L)
-  }
-
-  test("FETCH (2) case 15 (any accumulate item / SINGLE_OPERAND): c=355, l=344") {
-    val context = createTestContext()
-    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
-
-    instance.setReg(10, 15L)
-    instance.setReg(9, 0L)
-    hostCalls.getGasCost(HostCall.FETCH, instance) shouldBe 355L
-  }
-
-  test("FETCH (2) otherwise bucket (selector >= 16): c=80, l=0") {
-    val context = createTestContext()
-    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
-    val instance = createMockInstance()
-
-    instance.setReg(10, 16L)
-    instance.setReg(9, 12345L) // irrelevant since l=0
-    hostCalls.getGasCost(HostCall.FETCH, instance) shouldBe 80L
-
-    instance.setReg(10, 999999L)
-    hostCalls.getGasCost(HostCall.FETCH, instance) shouldBe 80L
+    // (selector r10, z in r9, expected gas)
+    val cases = List(
+      (0L, 500L, 390L), // constants: c=390, l=0, so z adds nothing
+      (2L, 10L, 80L + 1L), // auth trace: c=80, l=96; fnmemgas(96, 10) = ceil(960/1024) = 1
+      (14L, 100L, 287L + 40L), // accumulate items: c=287, l=400; fnmemgas(400, 100) = ceil(40000/1024) = 40
+      (15L, 0L, 355L), // any accumulate item: c=355, l=344; z=0 adds nothing
+      (16L, 12345L, 80L), // otherwise (selector >= 16): c=80, l=0
+      (999999L, 12345L, 80L)
+    )
+    for (selector, z, expected) <- cases do
+      instance.setReg(10, selector)
+      instance.setReg(9, z)
+      withClue(s"selector $selector: ")(hostCalls.getGasCost(HostCall.FETCH, instance) shouldBe expected)
   }
 
   // ===========================================================================

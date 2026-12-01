@@ -20,7 +20,7 @@ trait LoopbackFixture extends NodeFixture:
     while !cond && System.currentTimeMillis() < deadline do Thread.sleep(20)
     if !cond then fail(s"timed out waiting for: $what")
 
-  protected def withNodes(count: Int, id: String)(body: IndexedSeq[JamNode] => Unit): Unit =
+  protected def withNodes(count: Int, id: String, timings: NodeTimings = NodeTimings())(body: IndexedSeq[JamNode] => Unit): Unit =
     val genesis = loadGenesis().getOrElse(cancel("dev genesis (jamtestvectors/traces/fuzzy/genesis.json) not available"))
     val spec = ChainSpec(
       id = id,
@@ -32,7 +32,7 @@ trait LoopbackFixture extends NodeFixture:
     )
     val dirs = (0 until count).map(i => tempDir(s"jam-$id-$i"))
     val nodes = dirs.zipWithIndex.map { (dir, i) =>
-      new JamNode(spec, NodeConfig(dataDir = dir, slotTicking = false, ed25519Seed = devKeys.lift(i).map(_.ed25519Secret)))
+      new JamNode(spec, NodeConfig(dataDir = dir, slotTicking = false, ed25519Seed = devKeys.lift(i).map(_.ed25519Secret), timings = timings))
     }
     try
       nodes.foreach(_.chain.initializeOrRestore(spec))

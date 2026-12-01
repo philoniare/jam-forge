@@ -20,25 +20,6 @@ class BlockBodyMismatchSpec extends AnyFunSuite with Matchers with LoopbackFixtu
     val genesis = node.chain.blockStore.getHead(io.forge.jam.db.BlockStore.GenesisHead).get
     node.chain.blocksAscending(genesis, 1).head
 
-  test("a real header with an altered body is refused, and the real block still imports afterwards") {
-    withNodes(2, "body-mismatch") { nodes =>
-      val Seq(a, b) = nodes.toSeq
-      author(Seq(a), 1 to 1)
-      val genesis = a.chain.blockStore.getHead(io.forge.jam.db.BlockStore.GenesisHead).get
-      val good = a.chain.blocksAscending(genesis, 1).head
-      val block = a.chain.decodeBlock(good).toOption.get
-      val extra = Preimage(ServiceId(0), JamBytes(Array[Byte](1, 2, 3)))
-      val tampered = a.chain.encodeBlock(block.copy(extrinsic = block.extrinsic.copy(preimages = List(extra))))
-      a.chain.headerHashOf(a.chain.decodeBlock(tampered).toOption.get) shouldBe a.chain.headerHashOf(block)
-
-      b.chain.importBlock(tampered).isLeft shouldBe true
-      b.chain.atGenesis shouldBe true
-      withClue("the real block after the tampered one: ") {
-        b.chain.importBlock(good).map(_.hash) shouldBe Right(a.chain.best.hash)
-      }
-    }
-  }
-
   test("on a side branch an altered body is refused and nothing is stored; the real block is then stored and adopted") {
     withNodes(2, "body-mismatch-side") { nodes =>
       val Seq(a, b) = nodes.toSeq

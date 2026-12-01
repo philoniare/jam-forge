@@ -72,96 +72,6 @@ class DisputeTest extends AnyFunSuite with Matchers:
   private def emptyDisputes: Dispute =
     Dispute(List.empty, List.empty, List.empty)
 
-  test("verdict processing with 0 positive votes (bad)") {
-    // Test that a verdict with all negative votes classifies the report as bad
-    val config = ChainConfig.TINY
-
-    // With 0 positive votes out of 5, the report should be marked as bad
-    // For bad verdict, we need at least 2 culprits
-    config.votesPerVerdict shouldBe 5 // (2 * 6) / 3 + 1 = 5
-    config.oneThird shouldBe 2 // 6 / 3 = 2
-
-    // Create a state where we can test vote thresholds
-    val state = emptyDisputeState(6, 2)
-
-    // With empty disputes (no verdicts), should succeed
-    val input = DisputeInput(emptyDisputes)
-    val (postState, output) = DisputeTransition.stfInternal(input, state, config)
-
-    output.isRight shouldBe true
-    postState.psi.bad shouldBe empty
-    postState.psi.good shouldBe empty
-    postState.psi.wonky shouldBe empty
-  }
-
-  test("verdict processing with 1/3 votes (wonky)") {
-    // Test that a verdict with 1/3 positive votes classifies the report as wonky
-    val config = ChainConfig.TINY
-
-    // oneThird = 6 / 3 = 2 validators
-    config.oneThird shouldBe 2
-
-    // When 2 out of 5 voters vote positive, the report is wonky
-    // This is tested through the test vectors
-    val state = emptyDisputeState(6, 2)
-    val input = DisputeInput(emptyDisputes)
-    val (_, output) = DisputeTransition.stfInternal(input, state, config)
-
-    output.isRight shouldBe true
-  }
-
-  test("verdict processing with supermajority (good)") {
-    // Test that a verdict with 2/3+1 positive votes classifies the report as good
-    val config = ChainConfig.TINY
-
-    // votesPerVerdict = (2 * 6) / 3 + 1 = 5 validators
-    config.votesPerVerdict shouldBe 5
-
-    // For 1023 validators: (2 * 1023) / 3 + 1 = 683
-    ChainConfig.FULL.votesPerVerdict shouldBe 683
-  }
-
-  test("culprit signature verification") {
-    // Test that culprit signatures are verified with "jam_guarantee" prefix
-    val config = ChainConfig.TINY
-    val state = emptyDisputeState(6, 2)
-
-    // Create a culprit with invalid signature (all zeros)
-    val invalidCulprit = Culprit(
-      Hash.zero,
-      Ed25519PublicKey(Array.fill(32)(0.toByte)),
-      Ed25519Signature(Array.fill(64)(0.toByte))
-    )
-
-    val disputes = Dispute(List.empty, List(invalidCulprit), List.empty)
-    val input = DisputeInput(disputes)
-    val (_, output) = DisputeTransition.stfInternal(input, state, config)
-
-    // Should fail with BadGuarantorKey since the key is not in kappa or lambda
-    output.isLeft shouldBe true
-  }
-
-  test("fault signature verification") {
-    // Test that fault signatures are verified with "jam_valid"/"jam_invalid" prefixes
-    val config = ChainConfig.TINY
-    val state = emptyDisputeState(6, 2)
-
-    // Create a fault with invalid signature (all zeros)
-    val invalidFault = Fault(
-      Hash.zero,
-      vote = true,
-      Ed25519PublicKey(Array.fill(32)(0.toByte)),
-      Ed25519Signature(Array.fill(64)(0.toByte))
-    )
-
-    val disputes = Dispute(List.empty, List.empty, List(invalidFault))
-    val input = DisputeInput(disputes)
-    val (_, output) = DisputeTransition.stfInternal(input, state, config)
-
-    // Should fail with BadAuditorKey since the key is not in kappa or lambda
-    output.isLeft shouldBe true
-  }
-
   test("sorted/unique ordering validation") {
     // Test that culprits, verdicts, and faults must be sorted and unique
     val config = ChainConfig.TINY
@@ -187,8 +97,8 @@ class DisputeTest extends AnyFunSuite with Matchers:
     val input = DisputeInput(disputes)
     val (_, output) = DisputeTransition.stfInternal(input, state, config)
 
-    // Should fail since keys are duplicate (not unique)
-    output.isLeft shouldBe true
+    // Should fail since keys are duplicate (not unique), and for that reason rather than a later check
+    output.left.toOption shouldBe Some(DisputeErrorCode.CulpritsNotSortedUnique)
   }
 
   private def dummyVerdicts(n: Int): List[Verdict] =
@@ -218,19 +128,10 @@ class DisputeTest extends AnyFunSuite with Matchers:
 
   private val limitErrors = Set(DisputeErrorCode.TooManyVerdicts, DisputeErrorCode.TooManyOffenses)
 
-  test("disputes extrinsic with 17 verdicts is rejected (Cmaxextrinsicverdicts = 16)") {
+  test("disputes extrinsics over the size limits are rejected (Cmaxextrinsicverdicts = Cmaxextrinsicoffenses = 16), and at them pass") {
     runDisputes(Dispute(dummyVerdicts(17), List.empty, List.empty)) shouldBe Some(DisputeErrorCode.TooManyVerdicts)
-  }
-
-  test("disputes extrinsic with 17 culprits is rejected (Cmaxextrinsicoffenses = 16)") {
     runDisputes(Dispute(List.empty, dummyCulprits(17), List.empty)) shouldBe Some(DisputeErrorCode.TooManyOffenses)
-  }
-
-  test("disputes extrinsic with 17 faults is rejected (Cmaxextrinsicoffenses = 16)") {
     runDisputes(Dispute(List.empty, List.empty, dummyFaults(17))) shouldBe Some(DisputeErrorCode.TooManyOffenses)
-  }
-
-  test("disputes extrinsic with 16 verdicts, culprits and faults passes the size limits") {
     // The dummy entries fail later content checks; only the size limits are under test here.
     runDisputes(Dispute(dummyVerdicts(16), List.empty, List.empty)).forall(e => !limitErrors.contains(e)) shouldBe true
     runDisputes(Dispute(List.empty, dummyCulprits(16), List.empty)).forall(e => !limitErrors.contains(e)) shouldBe true

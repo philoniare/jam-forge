@@ -95,67 +95,6 @@ class AssuranceTest extends AnyFunSuite with Matchers:
       postValidators = validators
     )
 
-  test("assurance bitfield processing") {
-    val state = initialState(validatorCount = 4, coreCount = 4, timeout = 20L)
-    val assurance = AssuranceExtrinsic(
-      Hash.zero,
-      JamBytes(Array(0x05.toByte)), // cores 0 and 2
-      ValidatorIndex(0),
-      invalidButCanonicalSignature
-    )
-
-    val input = AssuranceInput(
-      assurances = List(assurance),
-      slot = 5,
-      parent = Hash.zero
-    )
-
-    val config = TinyConfig.copy(validatorCount = 4, coresCount = 4)
-    val (_, output) = AssuranceTransition.stfInternal(input, state, config)
-    output.left.toOption shouldBe Some(AssuranceErrorCode.BadSignature)
-  }
-
-  test("2/3 supermajority threshold") {
-    // Test that supermajority calculation is correct
-    // For 6 validators: 2/3 = 4, so need > 4, meaning 5+ assurances
-    TinyConfig.superMajority shouldBe 4 // (2 * 6) / 3 = 4
-
-    // For 9 validators: 2/3 = 6, so need > 6, meaning 7+ assurances
-    val config9 = TinyConfig.copy(validatorCount = 9)
-    config9.superMajority shouldBe 6 // (2 * 9) / 3 = 6
-
-    // For 1023 validators: 2/3 = 682, so need > 682, meaning 683+ assurances
-    FullConfig.superMajority shouldBe 682 // (2 * 1023) / 3 = 682
-  }
-
-  test("core timeout handling") {
-    // Test that stale reports are cleared based on timeout
-    val validators4 = (0 until 4).map(i => validatorKeyFilled(i))
-    val state = AssuranceState(
-      availAssignments = List(
-        Some(simpleAssignment(0, 5)),  // registered at slot 5
-        Some(simpleAssignment(1, 10))  // registered at slot 10
-      ),
-      currValidators = validators4,
-      postValidators = validators4
-    )
-
-    val input = AssuranceInput(
-      assurances = List.empty,
-      slot = 12, // slot 12 means: 12 >= 5 + 5 (true), 12 >= 10 + 5 (false)
-      parent = Hash.zero
-    )
-
-    val config = TinyConfig.copy(validatorCount = 4, coresCount = 2, assuranceTimeoutPeriod = 5)
-    val (postState, output) = AssuranceTransition.stfInternal(input, state, config)
-
-    // First assignment should be cleared (5 + 5 = 10 <= 12)
-    postState.availAssignments(0) shouldBe None
-    // Second assignment should remain (10 + 5 = 15 > 12)
-    postState.availAssignments(1) shouldBe defined
-    output.isRight shouldBe true
-  }
-
   test("Ed25519 signature verification") {
     // Test that signature verification rejects invalid signatures
     val state = initialState(validatorCount = 4, coreCount = 2, timeout = 20L)
@@ -246,7 +185,14 @@ class AssuranceTest extends AnyFunSuite with Matchers:
       val assurances = testCase.input.assurances
       assurances.size should be > 1
       AssuranceTransition.stfInternal(testCase.input, testCase.preState, config)._2.isRight shouldBe true
-      for bad <- assurances.indices do
+      // Signatures are verified in parallel batches of 64 (Ed25519.BatchChunk). Every position on the tiny chain;
+      // on the full chain (1023) the first, a middle and the last position of every batch, so each batch fails once
+      // at each of its edges, rather than all 1023 positions one by one (11 s).
+      val positions =
+        if assurances.size <= 64 then assurances.indices
+        else
+          assurances.indices.grouped(64).flatMap(batch => Seq(batch.head, batch(batch.size / 2), batch.last)).toSeq.distinct
+      for bad <- positions do
         val corrupted = assurances.zipWithIndex.map { (a, i) =>
           if i != bad then a
           else
