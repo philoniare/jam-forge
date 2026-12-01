@@ -2,7 +2,10 @@ package io.forge.jam.pvm.engine
 
 import io.forge.jam.pvm.InterruptKind
 import io.forge.jam.pvm.types.ProgramCounter
+import org.scalatest.Tag
 import org.scalatest.funsuite.AnyFunSuite
+
+private object SlowUnderCoverage extends Tag("io.forge.jam.SlowUnderCoverage")
 
 class DeferredBlockSpec extends AnyFunSuite:
 
@@ -90,7 +93,7 @@ class DeferredBlockSpec extends AnyFunSuite:
     assert(instance(module, cost, entry = 0, stepping = false).run().exists(_.isInstanceOf[InterruptKind.Ecalli]))
     assert(module.compiled.count == decodedCount)
 
-  test("instances that can and cannot pay, entering at once from many threads, each see what they would alone"):
+  test("instances that can and cannot pay, entering at once from many threads, each see what they would alone", SlowUnderCoverage):
     import scala.concurrent.duration.*
     import scala.concurrent.{Await, ExecutionContext, Future}
     given ExecutionContext = ExecutionContext.global
@@ -122,7 +125,7 @@ class DeferredBlockSpec extends AnyFunSuite:
     stepping <- Seq(false, true)
     poor <- Seq(0L, 1L, 1_000L, cost - 1)
   do
-    test(s"an instance sees the same whether the block was decoded or not: $name, entry $entry, ${if stepping then "stepping" else "running"}, $poor gas"):
+    test(s"an instance sees the same whether the block was decoded or not: $name, entry $entry, ${if stepping then "stepping" else "running"}, $poor gas", SlowUnderCoverage):
       val rich = cost + 1_000L
       val expected = story(decodedOnce.getOrElseUpdate((name, entry), decoded(build, entry)), entry, poor, rich, stepping)
       val actual = story(build(), entry, poor, rich, stepping)

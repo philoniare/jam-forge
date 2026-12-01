@@ -66,8 +66,15 @@ val allowedCancels = Map(
   "io.forge.jam.node.NodeOperationsSpec" -> 1
 )
 
+val excludedTags: Seq[String] =
+  sys.props.get("jam.test.excludeTags").toSeq.flatMap(_.split(',')).map(_.trim).filter(_.nonEmpty)
+
 def commonSettings = Seq(
   publish / skip := true,
+  Test / testOptions ++= (
+    if (excludedTags.isEmpty) Seq.empty
+    else Seq(Tests.Argument(TestFrameworks.ScalaTest, "-l", excludedTags.mkString(" ")))
+  ),
   // Main sources must compile without warnings; test sources may still warn.
   Compile / compile / scalacOptions += "-Werror",
   Test / envVars ++= (if (sys.env.contains("LOG_LEVEL")) Map.empty[String, String] else Map("LOG_LEVEL" -> "DEBUG")),

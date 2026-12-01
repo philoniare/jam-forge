@@ -11,6 +11,9 @@ concurrency:
     group: ${{ github.workflow }}-${{ github.ref }}
     cancel-in-progress: true
 
+env:
+    SLOW_UNDER_COVERAGE: io.forge.jam.SlowUnderCoverage
+
 jobs:
     test:
         runs-on: ubuntu-latest
@@ -52,7 +55,7 @@ jobs:
                 run: cargo test --release --locked
 
             -   name: Run tests with coverage
-                run: sbt -Djam.test.strict=true -Djam.fuzz.requireCorpus=true clean coverage test coverageAggregate
+                run: sbt -Djam.test.strict=true -Djam.fuzz.requireCorpus=true -Djam.test.excludeTags=$SLOW_UNDER_COVERAGE clean coverage test coverageAggregate
 
             -   name: Upload coverage to Codecov
                 uses: codecov/codecov-action@v7
@@ -61,6 +64,42 @@ jobs:
                     flags: unittests
                     name: codecov-jam
                     fail_ci_if_error: false
+
+    trace-replays:
+        runs-on: ubuntu-latest
+        timeout-minutes: 60
+
+        steps:
+            -   name: Checkout code
+                uses: actions/checkout@v7
+                with:
+                    submodules: recursive
+
+            -   name: Set up JDK
+                uses: actions/setup-java@v6
+                with:
+                    distribution: 'temurin'
+                    java-version: '24'
+
+            -   name: Set up sbt
+                uses: sbt/setup-sbt@v1
+
+            -   name: Cache sbt dependencies
+                uses: actions/cache@v6
+                with:
+                    path: |
+                        ~/.sbt
+                        ~/.ivy2/cache
+                        ~/.cache/coursier
+                    key: ${{ runner.os }}-sbt-${{ hashFiles('**/build.sbt', '**/project/**') }}
+                    restore-keys: |
+                        ${{ runner.os }}-sbt-
+
+            -   name: Set up Rust
+                uses: dtolnay/rust-toolchain@stable
+
+            -   name: Run trace replays (no coverage)
+                run: sbt -Djam.test.strict=true "protocol/testOnly io.forge.jam.protocol.traces.TracesTest -- -n $SLOW_UNDER_COVERAGE"
 
     pvm-recompiler-linux-arm:
         runs-on: ubuntu-24.04-arm

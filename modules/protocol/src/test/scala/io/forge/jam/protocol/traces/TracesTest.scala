@@ -4,6 +4,7 @@ package io.forge.jam.protocol.traces
 import io.forge.jam.protocol.importing.{BlockImporter, ImportResult}
 import io.forge.jam.protocol.pipeline.InputExtractor
 import io.forge.jam.protocol.state.{RawState, StateMerklization}
+import org.scalatest.Tag
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.AppendedClues.convertToClueful
@@ -432,7 +433,7 @@ class TracesTest extends AnyFunSuite with Matchers:
           s"Fuzzy genesis state root mismatch"
   }
 
-  test("fuzzy trace: all steps sequential import") {
+  test("fuzzy trace: all steps sequential import", TracesTest.SlowUnderCoverage) {
     assume(TestFileLoader.canLocateTestVectors, "Test vectors not available")
 
     val stepsResult = TestFileLoader.getTraceStepFilenames("fuzzy")
@@ -476,7 +477,7 @@ class TracesTest extends AnyFunSuite with Matchers:
           s"Fuzzy_light genesis state root mismatch"
   }
 
-  test("fuzzy_light trace: all steps sequential import") {
+  test("fuzzy_light trace: all steps sequential import", TracesTest.SlowUnderCoverage) {
     assume(TestFileLoader.canLocateTestVectors, "Test vectors not available")
 
     val stepsResult = TestFileLoader.getTraceStepFilenames("fuzzy_light")
@@ -523,7 +524,8 @@ class TracesTest extends AnyFunSuite with Matchers:
             s"$traceName step $stepName rejected ($rejected) but a state change was expected"
 
   for traceName <- Seq("fallback", "safrole", "storage", "storage_light", "preimages", "preimages_light", "fuzzy", "fuzzy_light") do
-    test(s"$traceName trace: full block import matches every post-state root") {
+    val tags = if traceName == "fuzzy" then Seq(TracesTest.SlowUnderCoverage) else Seq.empty
+    test(s"$traceName trace: full block import matches every post-state root", tags*) {
       assertFullImport(traceName)
     }
 
@@ -582,3 +584,6 @@ class TracesTest extends AnyFunSuite with Matchers:
   ): Unit =
     actual.stateRoot shouldBe expected.stateRoot withClue
       s"$context: state root mismatch - expected=${expected.stateRoot.toHex}, actual=${actual.stateRoot.toHex}"
+
+object TracesTest:
+  object SlowUnderCoverage extends Tag("io.forge.jam.SlowUnderCoverage")
