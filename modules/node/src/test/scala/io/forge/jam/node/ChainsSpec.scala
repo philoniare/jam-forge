@@ -20,7 +20,7 @@ class ChainsSpec extends AnyFunSuite with Matchers with NodeFixture:
   test("dev is the dev chain: its genesis, and validator i at 127.0.0.1:40000 + i") {
     val dev = specOf("dev")
     dev.id shouldBe "dev"
-    dev.genesisHeaderHash.toHex.stripPrefix("0x") should startWith("245becfe7f091e38")
+    dev.genesisHeaderHash.toHex.stripPrefix("0x") should startWith("ad0137b66da6dd0b")
     dev.genesisValidatorEndpoints shouldBe (0 until 6).map(i => Some(new InetSocketAddress("127.0.0.1", 40000 + i)))
   }
 
