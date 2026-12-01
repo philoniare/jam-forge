@@ -183,13 +183,12 @@ object AuditFlood extends Matchers:
     rng.nextBytes(b)
     Hash(b)
 
-  /** A CE 145 message: `Epoch ++ Validator Index ++ Validity ++ Report Hash ++ Signature`. */
   def judgment(index: Int, key: ValidatorKeySet, report: Hash, valid: Boolean, forge: Boolean = false): Array[Byte] =
     val context = if valid then constants.JAM_VALID_BYTES else constants.JAM_INVALID_BYTES
     val signature =
       if forge then Array.fill[Byte](64)(7) else Ed25519ZebraWrapper.sign(key.ed25519Secret, context ++ report.bytes)
-    Array[Byte](0, 0, 0, 0, (index & 0xff).toByte, ((index >> 8) & 0xff).toByte, (if valid then 1 else 0).toByte) ++
-      report.bytes ++ signature
+    val guarantee = Option.when(!valid)(AuditSelection.Guarantee(1L, Seq(0 -> Array.fill[Byte](64)(1), 1 -> Array.fill[Byte](64)(2))))
+    AuditSelection.encodeJudgments(Seq(AuditSelection.Judgment(0L, index, guarantee, report, signature)))
 
   /** `keys(i)` must be validator `i` of the head's current set, and the auditor must track no block yet. */
   def run(auditor: AuditorService, pools: ExtrinsicPools, keys: IndexedSeq[ValidatorKeySet]): Unit =
@@ -199,23 +198,23 @@ object AuditFlood extends Matchers:
       val v = i % keys.size
       judgment(v, keys(v), randomHash(), valid = i % 2 == 0)
     }
-    genuine.foreach(auditor.receiveJudgment)
-    genuine.take(500).foreach(auditor.receiveJudgment) // replays
+    genuine.foreach(auditor.receiveJudgments)
+    genuine.take(500).foreach(auditor.receiveJudgments) // replays
     // Forged signatures, and indices outside the validator set.
-    (0 until 1000).foreach(i => auditor.receiveJudgment(judgment(i % keys.size, keys(0), randomHash(), true, forge = true)))
-    (0 until 1000).foreach(i => auditor.receiveJudgment(judgment(keys.size + i, keys(0), randomHash(), false)))
+    (0 until 1000).foreach(i => auditor.receiveJudgments(judgment(i % keys.size, keys(0), randomHash(), true, forge = true)))
+    (0 until 1000).foreach(i => auditor.receiveJudgments(judgment(keys.size + i, keys(0), randomHash(), false)))
 
-    // Announcements for blocks we do not have: from validators, from peers that are not validators, replayed,
-    // and with oversized evidence.
-    def head(n: Int): Array[Byte] =
-      AuditSelection.encodeHead(randomHash(), n, AuditSelection.Announcement(Seq(0 -> randomHash()), new Array[Byte](64)))
-    val evidence = new Array[Byte](96)
+    def announcement(v: Int): AuditSelection.Announcement =
+      AuditSelection.Announcement(randomHash(), v, AuditSelection.Intent.Initial, new Array[Byte](96))
+    def message(as: AuditSelection.Announcement*): Array[Byte] = AuditSelection.encodeAnnouncements(as)
     val announcers = keys.take(3).map(_.ed25519Public)
-    val announced = (0 until 3000).map(i => (announcers(i % announcers.size), head(i % 4)))
-    announced.foreach((peer, hd) => auditor.receiveAnnouncement(peer, hd, evidence))
-    announced.take(500).foreach((peer, hd) => auditor.receiveAnnouncement(peer, hd, evidence))
-    (0 until 1000).foreach(_ => auditor.receiveAnnouncement(randomHash().bytes, head(0), evidence))
-    (0 until 20).foreach(_ => auditor.receiveAnnouncement(announcers(0), head(1), new Array[Byte](1 << 20)))
+    val announced = (0 until 3000).map(i => (announcers(i % announcers.size), message(announcement(i % keys.size))))
+    announced.foreach((peer, m) => auditor.receiveAnnouncements(peer, m))
+    announced.take(500).foreach((peer, m) => auditor.receiveAnnouncements(peer, m))
+    (0 until 1000).foreach(_ => auditor.receiveAnnouncements(randomHash().bytes, message(announcement(0))))
+    (0 until 20).foreach(_ =>
+      auditor.receiveAnnouncements(announcers(0), message(Seq.fill(AuditorService.MaxAnnouncementsPerMessage + 1)(announcement(1))*))
+    )
 
     val (judgedReports, recorded, waitingJudgments, waitingAnnouncements) = auditor.bufferSizes
     // No block is tracked, so no judgment is recorded and none reaches the disputes pool.

@@ -15,14 +15,6 @@ import io.forge.jam.vrfs.BandersnatchWrapper
 
 import scala.collection.mutable
 
-/** Auditor role. For every imported block the reports that just became available (W) are
-  * tracked; each validator key we hold in the block's prior set κ draws its tranche-0 cores with the VRF s_0
-  * (eq:initialaudit) and, every `C_tranche-seconds` after the block's slot, may join later tranches for reports
-  * with no-shows or a negative judgment (eq:latertranches). Announcements go out on CE 144 and judgments on CE 145,
-  * positive as well as negative. A block is audited once every report in its W is (U(w)); the GRANDPA voter asks
-  * [[isAudited]] before voting for a block, and a block whose report a third of the validators judge invalid is
-  * disregarded by fork choice.
-  */
 final class AuditorService(
     chain: ChainReader,
     distribution: DistributionService,
@@ -48,7 +40,7 @@ final class AuditorService(
     finalityLagSlots: Long = AuditorService.FinalityLagSlots,
     maxResendsPerTick: Int = AuditorService.MaxResendsPerTick,
     telemetry: Option[Telemetry] = None,
-    inlineGuarantee: Boolean = false
+    forwardTargets: Option[() => Iterable[PeerConnection]] = None
 ) extends LazyLogging:
 
   import AuditSelection.*
@@ -67,43 +59,38 @@ final class AuditorService(
       val bandersnatch: IndexedSeq[Array[Byte]],
       val q: IndexedSeq[Option[WorkReport]],
       val reportHashes: IndexedSeq[Option[Hash]],
-      val epoch: Long,
-      val watchedFrom: Int
+      val epoch: Long
   ):
-    /** A_n(w): validators announcing each report, per tranche. */
-    val announced = mutable.Map.empty[(Hash, Int), mutable.Set[Int]]
-
-    val announcedByReport = mutable.Map.empty[Hash, mutable.Map[Int, mutable.Set[Int]]]
+    val announced = mutable.Map.empty[(Hash, Int), mutable.Map[Int, Long]]
 
     val reportSet: Set[Hash] = reportHashes.flatten.toSet
 
     val unaudited = mutable.Set.empty[Hash]
-    var auditedAt: Int = Int.MinValue
 
-    /** The announcement each validator sent in each tranche (for no-show evidence). */
-    val announcements = mutable.Map.empty[(Int, Int), Announcement]
+    var auditedAt: Long = Long.MinValue
 
-    /** Reports each of our validator indices has announced, with the tranche. */
-    val ours = mutable.Map.empty[Int, mutable.Map[Hash, Int]]
+    val accepted = mutable.Set.empty[(Int, Intent)]
 
-    val attempts = mutable.Map.empty[(Int, Int), Int]
-
-    var verifying: Int = 0
-    val heldForVerified = mutable.ListBuffer.empty[() => Unit]
+    val attempts = mutable.Map.empty[(Int, Intent), Int]
 
     val verifyingInitial = mutable.Map.empty[Int, mutable.ListBuffer[() => Unit]]
 
-    val lost = mutable.Set.empty[Int]
+    var lost: Boolean = false
 
-    var tranche0Done: Set[Int] = Set.empty
-    var lastTranche: Int = -1
+    val initial = mutable.Map.empty[Int, (Set[Hash], Array[Byte])]
 
-    val laterSignatures = mutable.Map.empty[(Int, Hash), Array[Byte]]
-    var laterSignedFor: Int = -1
+    val ownTranche = mutable.Map.empty[(Int, Hash), (Int, Array[Byte])]
+
+    val maxTranches = mutable.Map.empty[Hash, Int]
+
+    val responsible = mutable.Map.empty[Int, mutable.Set[Hash]]
+    val announcedByUs = mutable.Map.empty[Int, mutable.Set[Hash]]
 
     val outgoing = mutable.LinkedHashMap.empty[(Int, Int), AuditorService.Outgoing]
 
     lazy val auditorKeys: Set[JamBytes] = validators.iterator.map(JamBytes(_)).toSet
+
+    lazy val own: Seq[(Int, ValidatorKeySet)] = ownIndices(this)
 
     def available: Seq[(Int, WorkReport, Hash)] =
       q.indices.flatMap(c => q(c).zip(reportHashes(c)).map((w, h) => (c, w, h)))
@@ -127,7 +114,7 @@ final class AuditorService(
     */
   private val intake = new WorkGate("auditor intake", AuditorService.MaxQueuedMessages, AuditorService.MaxQueuedBytes)
 
-  private val refusedAnnouncements = new AuditorService.RefusedTranches(AuditorService.MaxRefusedBlocks)
+  private val refusedAnnouncements = new AuditorService.RefusedBlocks(AuditorService.MaxRefusedBlocks)
   private val refusedJudgments = new java.util.concurrent.atomic.AtomicLong()
 
   private[node] val checks = new AuditorService.Checks
@@ -148,11 +135,12 @@ final class AuditorService(
 
   private val ownJudgments = mutable.LinkedHashMap.empty[(Hash, Int), AuditorService.Outgoing]
 
-  /** Announcements for blocks we do not track yet, per announcing peer and by (block, tranche), oldest first: at
-    * most [[AuditorService.PendingAnnouncementsPerPeer]] per validator of the sets around the head.
-    */
+  private val receivedGuarantees = mutable.Map.empty[Hash, Guarantee]
+
+  private val untrackedAudits = mutable.LinkedHashMap.empty[Hash, Long]
+
   private val pendingAnnouncements =
-    mutable.Map.empty[Ed25519PublicKey, mutable.LinkedHashMap[(Hash, Int), (Array[Byte], Array[Byte])]]
+    mutable.Map.empty[Ed25519PublicKey, mutable.LinkedHashMap[(Hash, Int, Intent), (Announcement, Long)]]
 
   /** Genuine judgments on reports no tracked block holds yet, per validator index and by (report, validity), oldest
     * first: at most [[AuditorService.PendingJudgmentsPerValidator]] per validator. `positive` and `negative` hold
@@ -226,20 +214,16 @@ final class AuditorService(
         val kappa = prior.validators.current.toIndexedSeq
         val q = justBecameAvailable(block, prior.cores.reports.toIndexedSeq, kappa.size)
         val vrfOut = BandersnatchVrf.getVrfOutput(block.header.entropySource.toArray).getOrElse(Array.emptyByteArray)
-        val now = clock()
-        val origin = trancheOrigin(slot, now)
-        val began = trancheAt(now, origin)
         val t = new Tracked(
           hash,
           slot,
-          origin,
+          trancheOrigin(slot, clock()),
           vrfOut,
           kappa.map(_.ed25519.bytes.toArray),
           kappa.map(_.bandersnatch.bytes.toArray),
           q,
           q.map(_.map(w => Hashing.blake2b256(w.encode.toArray))),
-          prior.timeslot / chain.config.epochLength,
-          if began == 0 then 0 else began + 1
+          prior.timeslot / chain.config.epochLength
         )
         if t.available.isEmpty then auditedBlocks.put(hash, AuditorService.Mark(slot, true))
         else
@@ -248,7 +232,7 @@ final class AuditorService(
               if !tracked.contains(t.hash) then
                 tracked.put(t.hash, t)
                 restore(t)
-                takePendingAnnouncements(t.hash).foreach((p, h, e) => applyAnnouncement(p, h, e))
+                takePendingAnnouncements(t.hash).foreach((p, a, at) => applyAnnouncement(p, a, at))
                 takePendingJudgments(t.available.map(_._3).toSet).foreach((h, v, valid, sig, epoch) =>
                   recordJudgment(h, epoch, v, valid, sig, tally = epoch == t.epoch)
                 )
@@ -259,9 +243,7 @@ final class AuditorService(
   private var recordsDroppedTo = -1L
 
   private def restore(t: Tracked): Unit =
-    val own = ownIndices(t).toMap
-    val ownHeads = mutable.Map.empty[(Int, Int), Array[Byte]]
-    val ownEvidence = mutable.Map.empty[(Int, Int), Array[Byte]]
+    val own = t.own.toMap
     def rest(b: java.nio.ByteBuffer): Array[Byte] =
       val out = new Array[Byte](b.remaining)
       b.get(out)
@@ -271,16 +253,17 @@ final class AuditorService(
       val kind = b.get()
       val v = b.getInt
       if kind == AuditorService.AnnouncementRecord then
-        val head = rest(b)
-        decodeHead(head).foreach { (_, n, a) =>
-          remember(t, v, n, a)
-          if own.contains(v) then
-            a.items.foreach((_, h) => t.ours.getOrElseUpdate(v, mutable.Map.empty).put(h, n))
-            ownHeads.put((n, v), head)
-        }
-      else if kind == AuditorService.EvidenceRecord then
         val n = b.getInt
-        if own.contains(v) then ownEvidence.put((n, v), rest(b))
+        val core = b.getInt
+        val receivedAt = b.getLong
+        val report = Hash(rest(b).take(32))
+        t.accepted += ((v, if n == 0 then Intent.Initial else Intent.Later(core)))
+        remember(t, report, n, v, receivedAt)
+        if own.contains(v) then t.announcedByUs.getOrElseUpdate(v, mutable.Set.empty) += report
+      else if kind == AuditorService.OutgoingRecord then
+        val core = b.getInt
+        if own.contains(v) then
+          t.outgoing.put((v, core), new AuditorService.Outgoing(StreamKind.AuditAnnouncement, List(rest(b))))
       else
         val valid = b.get() == 1
         val report = Hash(rest(b).take(32))
@@ -288,12 +271,9 @@ final class AuditorService(
         own.get(v).foreach { keys =>
           verdicts.putIfAbsent(report, java.lang.Boolean.valueOf(valid))
           if !ownJudgments.contains((report, v)) then
-            val (_, message) = signJudgment(report, t.epoch, v, keys, valid)
-            ownJudgments.put((report, v), judgmentPublication(report, message, valid))
+            val signature = signJudgment(report, keys, valid)
+            judgmentPublication(report, t.epoch, v, signature, valid).foreach(ownJudgments.put((report, v), _))
         }
-    }
-    ownHeads.foreach { (k, head) =>
-      ownEvidence.get(k).foreach(e => t.outgoing.put(k, new AuditorService.Outgoing(StreamKind.AuditAnnouncement, List(head, e))))
     }
 
   /** q of eq:auditselection: per core, the report in ρ that this block's assurances made available. */
@@ -315,16 +295,9 @@ final class AuditorService(
     val now = clock()
     forgetFinalized(finalizedSlot, now)
     tracked.values.foreach { t =>
-      t.lost ++= refusedAnnouncements.take(t.hash)
-      val n = trancheAt(now, t.origin)
-      ownIndices(t).foreach { (v, keys) =>
-        if !t.tranche0Done.contains(v) then
-          t.tranche0Done += v
-          initialTranche(t, v, keys)
-        if n > 0 then laterTranche(t, v, keys, n)
-      }
-      t.lastTranche = n
-      updateAudited(t, n)
+      if refusedAnnouncements.take(t.hash) then t.lost = true
+      t.own.foreach((v, keys) => step(t, v, keys, now))
+      updateAudited(t, now)
     }
     resend(finalizedSlot, now)
 
@@ -333,97 +306,96 @@ final class AuditorService(
     val byPublic = ed25519ByPublic
     t.validators.zipWithIndex.flatMap((k, i) => byPublic.get(Ed25519PublicKey(k)).map(i -> _))
 
-  private def initialTranche(t: Tracked, v: Int, keys: ValidatorKeySet): Unit =
+  private def announcedAges(t: Tracked, h: Hash, now: Long): Int => Map[Int, Long] =
+    n => t.announced.get((h, n)).fold(Map.empty[Int, Long])(_.view.mapValues(ageSeconds(now, _)).toMap)
+
+  private def drawInitial(t: Tracked, keys: ValidatorKeySet): (Set[Hash], Array[Byte]) =
     val s0 = vrfSign(keys.bandersnatchSecret, initialInput(t.vrfOutput), Array.emptyByteArray)
-    BandersnatchVrf.getVrfOutput(s0).foreach { y =>
-      val cores = initialCores(t.q, y)
-      val items = cores.sorted.flatMap(c => t.reportHashes(c).map(c -> _))
-      if items.nonEmpty then
-        announce(t, v, keys, 0, items, encodeFirstEvidence(s0))
-        logger.info(s"audit tranche 0 for ${t.hash.toHex.take(18)}: validator $v audits core(s) ${cores.mkString(",")}")
-        items.foreach((_, h) => startAudit(t, h))
+    val cores = BandersnatchVrf.getVrfOutput(s0).map(initialCores(t.q, _)).getOrElse(Nil)
+    (cores.flatMap(t.reportHashes(_)).toSet, s0)
+
+  private def drawTranche(t: Tracked, v: Int, keys: ValidatorKeySet, h: Hash): (Int, Array[Byte]) =
+    t.ownTranche.getOrElseUpdate(
+      (v, h), {
+        val s = vrfSign(keys.bandersnatchSecret, reportInput(t.vrfOutput, h), Array.emptyByteArray)
+        val n = BandersnatchVrf.getVrfOutput(s).map(laterTranche(_, t.validators.size)).getOrElse(Int.MaxValue)
+        (n, s)
+      }
+    )
+
+  private def step(t: Tracked, v: Int, keys: ValidatorKeySet, now: Long): Unit =
+    val (a0, s0) = t.initial.getOrElseUpdate(v, drawInitial(t, keys))
+    val age0 = ageSeconds(now, t.origin)
+    val mine = t.responsible.getOrElseUpdate(v, mutable.Set.empty)
+    val sent = t.announcedByUs.getOrElseUpdate(v, mutable.Set.empty)
+    t.available.foreach { (c, _, h) =>
+      val (n, _) = lastTranche(age0, announcedAges(t, h, now), positive.getOrElse(h, AuditorService.NoOne), t.validators.size)
+      val lMax = math.max(t.maxTranches.getOrElse(h, 0), n)
+      t.maxTranches(h) = lMax
+      val initialPick = a0.contains(h)
+      val later = if initialPick || lMax < 1 then None else Some(drawTranche(t, v, keys, h))
+      val cr = if initialPick then 0 else later.fold(Int.MaxValue)(_._1)
+      val byTranche = age0 >= 0 && cr <= lMax
+      val byNegative = negative.get(h).exists(_.nonEmpty)
+      if (byTranche || byNegative) && mine.add(h) then
+        val why = if byTranche then s"tranche $cr" else "a negative judgment"
+        logger.info(s"auditing ${h.toHex.take(18)} (core $c) of ${t.hash.toHex.take(18)} as validator $v: $why")
+        startAudit(t, h)
+      if byTranche && !byNegative && !sent.contains(h) then
+        if cr == 0 then
+          sent ++= a0
+          announce(t, v, Announcement(t.hash, v, Intent.Initial, s0), a0.toSeq.map(_ -> 0), -1, now)
+        else
+          sent += h
+          later.foreach((_, s) => announce(t, v, Announcement(t.hash, v, Intent.Later(c), s), Seq(h -> cr), c, now))
     }
 
-  private def laterTranche(t: Tracked, v: Int, keys: ValidatorKeySet, n: Int): Unit =
-    if t.laterSignedFor != n then
-      t.laterSignatures.clear()
-      t.laterSignedFor = n
-    val mine = t.ours.getOrElseUpdate(v, mutable.Map.empty)
-    val picks = t.available.filterNot((_, _, h) => mine.contains(h)).flatMap { (c, _, h) =>
-      val prior = t.announced.getOrElse((h, n - 1), mutable.Set.empty[Int])
-      val seen = positive.getOrElse(h, mutable.Set.empty)
-      val noShows = prior.iterator.filterNot(seen.contains).toSeq.sorted
-      val forced = negative.get(h).exists(_.nonEmpty)
-      if !forced && noShows.isEmpty then None
-      else
-        val sig = t.laterSignatures.getOrElseUpdate(
-          (v, h),
-          vrfSign(keys.bandersnatchSecret, laterInput(t.vrfOutput, h, n), Array.emptyByteArray)
-        )
-        val out = BandersnatchVrf.getVrfOutput(sig)
-        if forced || out.exists(y => escalates(y, t.validators.size, noShows.size)) then
-          val evidence = noShows.flatMap(i => t.announcements.get((n - 1, i)).map(NoShow(i, _)))
-          Some((c, h, sig, evidence))
-        else None
-    }
-    if picks.nonEmpty then
-      val items = picks.map((c, h, _, _) => c -> h)
-      announce(t, v, keys, n, items, encodeLaterEvidence(picks.map((_, _, s, e) => s -> e)))
-      logger.info(
-        s"audit tranche $n for ${t.hash.toHex.take(18)}: validator $v joins for core(s) ${items.map(_._1).mkString(",")}"
-      )
-      items.foreach((_, h) => startAudit(t, h))
-
-  /** Sign, record and broadcast our announcement for tranche `n` (CE 144). */
-  private def announce(
-      t: Tracked,
-      v: Int,
-      keys: ValidatorKeySet,
-      n: Int,
-      items: Seq[(Int, Hash)],
-      evidence: Array[Byte]
-  ): Unit =
-    val sig = Ed25519ZebraWrapper.sign(keys.ed25519Secret, announcementMessage(n, items, t.hash))
-    val a = Announcement(items, sig)
-    val mine = t.ours.getOrElseUpdate(v, mutable.Map.empty)
-    items.foreach((_, h) => mine.put(h, n))
-    recordAnnouncement(
-      t,
-      v,
-      n,
-      a,
+  private def announce(t: Tracked, v: Int, a: Announcement, covered: Seq[(Hash, Int)], core: Int, now: Long): Unit =
+    t.accepted += ((v, a.intent))
+    covered.foreach((h, n) => recordAnnouncement(t, h, n, v, core, now))
+    val message = encodeAnnouncements(Seq(a))
+    store.write(
       List(
-        AuditorService.evidenceKey(t.slot, t.hash, n, v) ->
-          java.nio.ByteBuffer.allocate(9 + evidence.length).put(AuditorService.EvidenceRecord).putInt(v).putInt(n).put(evidence).array()
+        AuditorService.outgoingKey(t.slot, t.hash, core, v) ->
+          java.nio.ByteBuffer
+            .allocate(9 + message.length)
+            .put(AuditorService.OutgoingRecord)
+            .putInt(v)
+            .putInt(core)
+            .put(message)
+            .array()
       )
     )
-    val out = new AuditorService.Outgoing(StreamKind.AuditAnnouncement, List(encodeHead(t.hash, n, a), evidence))
-    t.outgoing.put((n, v), out)
+    val out = new AuditorService.Outgoing(StreamKind.AuditAnnouncement, List(message))
+    t.outgoing.put((v, core), out)
     broadcast(out)
 
-  private def recordAnnouncement(
-      t: Tracked,
-      v: Int,
-      n: Int,
-      a: Announcement,
-      more: List[(String, Array[Byte])] = Nil
-  ): Unit =
-    remember(t, v, n, a)
-    val head = encodeHead(t.hash, n, a)
-    store.write(
-      (AuditorService.announcementKey(t.slot, t.hash, n, v) ->
-        java.nio.ByteBuffer.allocate(5 + head.length).put(AuditorService.AnnouncementRecord).putInt(v).put(head).array()) ::
-        more
-    )
+  private def recordAnnouncement(t: Tracked, h: Hash, n: Int, v: Int, core: Int, receivedAt: Long): Unit =
+    if remember(t, h, n, v, receivedAt) then
+      store.write(
+        List(
+          AuditorService.announcementKey(t.slot, t.hash, h, n, v) ->
+            java.nio.ByteBuffer
+              .allocate(53)
+              .put(AuditorService.AnnouncementRecord)
+              .putInt(v)
+              .putInt(n)
+              .putInt(core)
+              .putLong(receivedAt)
+              .put(h.bytes.toArray)
+              .array()
+        )
+      )
 
-  private def remember(t: Tracked, v: Int, n: Int, a: Announcement): Unit =
-    t.announcements.put((n, v), a)
-    a.items.foreach { (_, h) =>
-      val announcers = t.announced.getOrElseUpdate((h, n), mutable.Set.empty)
-      announcers += v
-      t.announcedByReport.getOrElseUpdate(h, mutable.Map.empty).update(n, announcers)
-      announcementCounts.computeIfAbsent(h, _ => ConcurrentHashMap.newKeySet[Integer]()).add(v)
-    }
+  private def remember(t: Tracked, h: Hash, n: Int, v: Int, receivedAt: Long): Boolean =
+    if n > 0 && t.announced.get((h, 0)).exists(_.contains(v)) then false
+    else
+      if n == 0 then t.announced.foreach { case ((rh, tr), byV) => if rh == h && tr > 0 then byV -= v }
+      val byV = t.announced.getOrElseUpdate((h, n), mutable.Map.empty)
+      val fresh = !byV.contains(v)
+      if fresh then byV.put(v, receivedAt)
+      announcementCounts.computeIfAbsent(h, _ => ConcurrentHashMap.newKeySet[Integer]()).add(v): Unit
+      fresh
 
   /** Re-execute `reportHash` once, off the audit thread, then judge it. */
   private def startAudit(t: Tracked, reportHash: Hash): Unit =
@@ -458,17 +430,13 @@ final class AuditorService(
                       tracked.values.find(_.reportSet(reportHash)).foreach(startAudit(_, reportHash))
                     }
                   ): Runnable,
-                  AuditSelection.TrancheSeconds.toLong,
+                  AuditorService.AuditRetrySeconds,
                   TimeUnit.SECONDS
                 )
           )
         case None => ()
     }
 
-  /** Stop auditing finalized blocks once audited, or after `GiveUpTranches` without: a node that was cut off may have
-    * missed the others' announcements and judgments, which are not resent once a block is finalized, so it would
-    * retry forever and keep their state.
-    */
   private def forgetFinalized(finalizedSlot: Long, now: Long): Unit =
     if finalizedSlot > recordsDroppedTo then
       recordsDroppedTo = finalizedSlot
@@ -477,56 +445,75 @@ final class AuditorService(
     // Marks of finalized blocks that are not being tracked: isAudited answers for those from the finalized slot.
     auditedBlocks.entrySet.removeIf(e => e.getValue.slot <= finalizedSlot && !tracked.contains(e.getKey))
     val done = tracked.values
-      .filter(t => t.slot <= finalizedSlot && (isAudited(t.hash) || trancheAt(now, t.origin) >= GiveUpTranches))
+      .filter { t =>
+        val age = ageSeconds(now, t.origin)
+        t.slot <= finalizedSlot &&
+        (isAudited(t.hash) || (age >= GiveUpSeconds && judgedOurs(t)) || age >= AuditorService.MaxFinalizedAuditSeconds)
+      }
       .toList
-    if done.nonEmpty then
+    val expired = untrackedAudits.iterator
+      .takeWhile((_, began) => now - began >= AuditorService.UntrackedAuditMillis)
+      .map(_._1)
+      .toList
+    expired.foreach(untrackedAudits.remove)
+    if done.nonEmpty || expired.nonEmpty then
       done.foreach(t => tracked.remove(t.hash))
       done.foreach(t => disregarded.remove(t.hash))
-      val live = tracked.values.flatMap(_.available.map(_._3)).toSet
+      val live = tracked.values.flatMap(_.available.map(_._3)).toSet ++ untrackedAudits.keySet
       done.foreach { t =>
         if !isAudited(t.hash) then logger.debug(s"block ${t.hash.toHex.take(18)} finalized before we saw it audited")
         auditedBlocks.remove(t.hash)
-        val gone = t.available.map(_._3).filterNot(live.contains)
-        gone.foreach { h =>
-          positive.remove(h); negative.remove(h); verdicts.remove(h); announcementCounts.remove(h)
-        }
-        if gone.nonEmpty then
-          val goneSet = gone.toSet
-          ownJudgments.filterInPlace((k, _) => !goneSet(k._1))
-        pools.removeJudgments(gone)
       }
+      val gone = (done.flatMap(_.available.map(_._3)) ++ expired).distinct.filterNot(live.contains)
+      gone.foreach { h =>
+        positive.remove(h); negative.remove(h); verdicts.remove(h); announcementCounts.remove(h)
+        receivedGuarantees.remove(h)
+      }
+      if gone.nonEmpty then
+        val goneSet = gone.toSet
+        ownJudgments.filterInPlace((k, _) => !goneSet(k._1))
+      pools.removeJudgments(gone)
+
+  private def judgedOurs(t: Tracked): Boolean =
+    t.responsible.valuesIterator.forall(_.forall(verdicts.containsKey))
 
   /** Publish our judgment on `reportHash` for every key of ours that announced it in `t`. */
   private def judge(t: Tracked, reportHash: Hash, valid: Boolean): Unit =
-    ownIndices(t).foreach { (v, keys) =>
-      val announcedIt = t.ours.get(v).exists(_.contains(reportHash))
+    t.own.foreach { (v, keys) =>
+      val responsible = t.responsible.get(v).exists(_.contains(reportHash))
       val judged = (if valid then positive else negative).get(reportHash).exists(_.contains(v))
-      if announcedIt && !judged then publishJudgment(reportHash, t.epoch, v, keys, valid)
+      if responsible && !judged then publishJudgment(reportHash, t.epoch, v, keys, valid, tracked = true)
     }
-    updateAudited(t, t.lastTranche, List(reportHash))
+    updateAudited(t, List(reportHash))
 
-  private def updateAudited(t: Tracked, n: Int, touched: Iterable[Hash] = null): Unit =
-    val v = t.validators.size
-    val recheck: Iterable[Hash] =
-      if touched == null || n != t.auditedAt then t.reportSet else touched.filter(t.reportSet)
-    recheck.foreach { h =>
-      val ok = audited(
-        t.announcedByReport.getOrElse(h, AuditorService.NoAnnouncements),
-        positive.getOrElse(h, AuditorService.NoOne),
-        negative.getOrElse(h, AuditorService.NoOne),
-        v,
-        n,
-        t.watchedFrom,
-        t.lost
+  private def reportAudited(t: Tracked, h: Hash, now: Long): Boolean =
+    if t.own.exists((i, _) => t.responsible.get(i).exists(_.contains(h))) then
+      Option(verdicts.get(h)).exists(_.booleanValue)
+    else
+      val pos = positive.getOrElse(h, AuditorService.NoOne)
+      val neg = negative.get(h).fold(0)(_.size)
+      val v = t.validators.size
+      neg == 0 && (
+        if t.lost then 3 * pos.size >= v
+        else lastTranche(ageSeconds(now, t.origin), announcedAges(t, h, now), pos, v)._2
       )
-      if ok then t.unaudited -= h else t.unaudited += h
-    }
-    t.auditedAt = n
+
+  private def updateAudited(t: Tracked, now: Long): Unit =
+    t.auditedAt = now
+    recheck(t, t.reportSet)
+
+  private def updateAudited(t: Tracked, touched: Iterable[Hash]): Unit =
+    if t.auditedAt == Long.MinValue then updateAudited(t, clock())
+    else recheck(t, touched.filter(t.reportSet))
+
+  private def recheck(t: Tracked, reports: Iterable[Hash]): Unit =
+    val v = t.validators.size
+    reports.foreach(h => if reportAudited(t, h, t.auditedAt) then t.unaudited -= h else t.unaudited += h)
     val ok = t.unaudited.isEmpty
     val was = isAudited(t.hash)
     auditedBlocks.put(t.hash, AuditorService.Mark(t.slot, ok))
     if ok && !was then logger.info(s"block ${t.hash.toHex.take(18)} slot=${t.slot} audited")
-    if recheck.exists(h => disregards(negative.getOrElse(h, AuditorService.NoOne), v)) && disregarded.add(t.hash) then
+    if reports.exists(h => disregards(negative.getOrElse(h, AuditorService.NoOne), v)) && disregarded.add(t.hash) then
       logger.warn(s"block ${t.hash.toHex.take(18)} has a report judged invalid by a third of validators; disregarding")
       disregard(t.hash)
 
@@ -661,61 +648,45 @@ final class AuditorService(
   // CE 144 — audit announcements
   // =========================================================================
 
-  /** CE 144: `Header Hash ++ Tranche ++ Announcement`, then the evidence, then FIN. The announcer is the peer: its
-    * connection key is its Ed25519 key in the block's prior set.
-    */
   def auditAnnouncementHandler: io.forge.jam.network.PeerStreamHandler =
     (conn: PeerConnection, stream: MessageStream) =>
-      val parts = mutable.ListBuffer.empty[Array[Byte]]
+      var received = false
       stream.onMessage { msg =>
-        // Two messages make an announcement; anything the peer sends after them is not kept.
-        if parts.size < 2 then
-          parts += msg
-          if parts.size == 2 then
-            // Reset: the audit thread has too much waiting to take it.
-            if receiveAnnouncement(conn.peerKey, parts(0), parts(1), conn) then stream.finish() else stream.reset()
+        if !received then
+          received = true
+          // Reset: the audit thread has too much waiting to take it.
+          if receiveAnnouncements(conn.peerKey, msg, conn) then stream.finish() else stream.reset()
       }
 
-  /** An announcement from the peer with Ed25519 key `peer`: checked now when its block is tracked, kept for the
-    * block's import otherwise. False when the audit thread has too many peer messages waiting (from the connection
-    * `source`, or in all) and the announcement was not taken. Refused because the queue is full in all, it may be
-    * an honest validator's, so its tranche of its block no longer counts as known in full; refused because its
-    * source has too many waiting, only that source loses.
-    */
-  private[node] def receiveAnnouncement(
-      peer: Array[Byte],
-      head: Array[Byte],
-      evidence: Array[Byte],
-      source: AnyRef = null
-  ): Boolean =
-    val admission = intake.submit(exec, head.length.toLong + evidence.length, source) {
-      guarded {
-        decodeHead(head) match
-          case Left(err) => logger.debug(s"CE144 from ${JamNode.hex(peer).take(16)}: $err")
-          case Right((headerHash, n, _)) =>
-            if tracked.contains(headerHash) then applyAnnouncement(peer, head, evidence)
-            else keepAnnouncement(Ed25519PublicKey(peer), headerHash, n, head, evidence)
-      }
-    }
-    if admission == WorkGate.Admission.Full && head.length >= 33 then
-      refusedAnnouncements.note(Hash(java.util.Arrays.copyOfRange(head, 0, 32)), head(32) & 0xff)
-    admission == WorkGate.Admission.Admitted
+  private[node] def receiveAnnouncements(peer: Array[Byte], msg: Array[Byte], source: AnyRef = null): Boolean =
+    val receivedAt = clock()
+    decodeAnnouncements(msg) match
+      case Left(err) =>
+        logger.debug(s"CE144 from ${JamNode.hex(peer).take(16)}: $err")
+        true
+      case Right(as) if as.size > AuditorService.MaxAnnouncementsPerMessage =>
+        logger.debug(s"CE144 from ${JamNode.hex(peer).take(16)}: ${as.size} announcements in one message, dropped")
+        true
+      case Right(as) =>
+        val admission = intake.submit(exec, msg.length.toLong, source) {
+          guarded {
+            as.foreach { a =>
+              if tracked.contains(a.header) then applyAnnouncement(peer, a, receivedAt)
+              else keepAnnouncement(Ed25519PublicKey(peer), a, receivedAt)
+            }
+          }
+        }
+        if admission == WorkGate.Admission.Full then as.foreach(a => refusedAnnouncements.note(a.header))
+        admission == WorkGate.Admission.Admitted
 
   /** Keep an announcement for a block we have not imported, which cannot be checked without the block. Only a
-    * validator can be an announcer, each announces once per block and tranche, and the wait is for an import a few
-    * seconds away: a validator's oldest announcement goes when it has more than a few waiting.
     */
-  private def keepAnnouncement(
-      peer: Ed25519PublicKey,
-      headerHash: Hash,
-      tranche: Int,
-      head: Array[Byte],
-      evidence: Array[Byte]
-  ): Unit =
-    if head.length + evidence.length <= AuditorService.MaxPendingAnnouncementBytes && isValidator(peer) then
+  private def keepAnnouncement(peer: Ed25519PublicKey, a: Announcement, receivedAt: Long): Unit =
+    if isValidator(peer) then
       val mine = pendingAnnouncements.getOrElseUpdate(peer, mutable.LinkedHashMap.empty)
-      if !mine.contains((headerHash, tranche)) then
-        mine.put((headerHash, tranche), (head, evidence))
+      val key = (a.header, a.validator, a.intent)
+      if !mine.contains(key) then
+        mine.put(key, (a, receivedAt))
         while mine.size > AuditorService.PendingAnnouncementsPerPeer do mine.remove(mine.head._1)
 
   /** In the validator sets a block near our head can be audited by: its prior set is the head's current or, across
@@ -731,9 +702,9 @@ final class AuditorService(
   /** The validator keys of [[isValidator]] at a best head, read once per head rather than per announcement. */
   private var validatorsAt: (Hash, Set[Ed25519PublicKey]) = (Hash.zero, Set.empty)
 
-  private def takePendingAnnouncements(headerHash: Hash): Seq[(Array[Byte], Array[Byte], Array[Byte])] =
+  private def takePendingAnnouncements(headerHash: Hash): Seq[(Array[Byte], Announcement, Long)] =
     val out = pendingAnnouncements.toSeq.flatMap { (peer, mine) =>
-      mine.keys.filter(_._1 == headerHash).toList.flatMap(k => mine.remove(k)).map((h, e) => (peer.bytes.toArray, h, e))
+      mine.keys.filter(_._1 == headerHash).toList.flatMap(k => mine.remove(k)).map((a, at) => (peer.bytes.toArray, a, at))
     }
     pendingAnnouncements.filterInPlace((_, mine) => mine.nonEmpty)
     out
@@ -748,192 +719,134 @@ final class AuditorService(
     pendingJudgments.filterInPlace((_, mine) => mine.nonEmpty)
     out
 
-  /** Verify an announcement against the block it names (Ed25519 signature, VRF evidence, and that the VRF selects
-    * the announced reports) and record it in A_n. Announcers are validators, which are never banned, so what one
-    * can make this thread spend is bounded here, cheapest checks first: an announcement already recorded for its
-    * validator and tranche, one for a tranche not begun, or one listing more reports than the block has or a core or
-    * report twice is dropped with no cryptography, and only the first [[AuditorService.AttemptsPerAnnouncer]] of a
-    * validator for a block and tranche are verified at all.
-    */
-  private def applyAnnouncement(peer: Array[Byte], head: Array[Byte], evidence: Array[Byte]): Unit =
-    for
-      (headerHash, n, a) <- decodeHead(head).toOption
-      t <- tracked.get(headerHash)
-      v = t.validators.indexWhere(java.util.Arrays.equals(_, peer))
-      if v >= 0
-    do
-      if t.announcements.contains((n, v)) then ()
-      else if n == 0 && t.verifyingInitial.contains(v) then
-        t.verifyingInitial(v) += (() => applyAnnouncement(peer, head, evidence))
-      else if n > trancheAt(clock(), t.origin) + 1 then
-        logger.debug(s"CE144 from validator $v for tranche $n, not begun: dropped")
-      else if a.items.size > t.available.size || a.items.map(_._1).distinct.size != a.items.size ||
-        a.items.map(_._2).distinct.size != a.items.size
-      then logger.debug(s"CE144 from validator $v: ${a.items.size} report(s), malformed: dropped")
+  private def applyAnnouncement(peer: Array[Byte], a: Announcement, receivedAt: Long): Unit =
+    tracked.get(a.header).foreach { t =>
+      val v = a.validator
+      if v >= t.validators.size then logger.debug(s"CE144 from validator $v, outside the set: dropped")
+      else if t.accepted((v, a.intent)) then ()
       else
-        val attempt = t.attempts.getOrElse((n, v), 0) + 1
-        t.attempts.update((n, v), attempt)
-        if attempt > AuditorService.AttemptsPerAnnouncer then
-          logger.debug(s"CE144 from validator $v for tranche $n: attempt $attempt, not verified")
-        else if n == 0 && verifyAside then verifyInitialAside(t, v, a, peer, head, evidence)
-        else if t.verifying > 0 then
-          t.heldForVerified += (() => if !t.announcements.contains((n, v)) then verifyAnnouncement(t, v, n, a, peer, head, evidence))
-        else verifyAnnouncement(t, v, n, a, peer, head, evidence)
+        a.intent match
+          case Intent.Initial if t.verifyingInitial.contains(v) =>
+            t.verifyingInitial(v) += (() => applyAnnouncement(peer, a, receivedAt))
+          case Intent.Later(core) if t.reportHashes.lift(core).flatten.isEmpty =>
+            logger.debug(s"CE144 from validator $v for core $core, which has no report: dropped")
+          case _ =>
+            val attempt = t.attempts.getOrElse((v, a.intent), 0) + 1
+            t.attempts.update((v, a.intent), attempt)
+            if attempt > AuditorService.AttemptsPerAnnouncer then
+              logger.debug(s"CE144 from validator $v (${a.intent}): attempt $attempt, not verified")
+            else if a.intent == Intent.Initial && verifyAside then verifyInitialAside(t, peer, a, receivedAt)
+            else concludeAnnouncement(t, peer, a, receivedAt, covers(t, a, onCaller = false))
+    }
 
-  private def verifyInitialAside(
-      t: Tracked,
-      v: Int,
-      a: Announcement,
-      peer: Array[Byte],
-      head: Array[Byte],
-      evidence: Array[Byte]
-  ): Unit =
-    t.verifying += 1
+  private def covers(t: Tracked, a: Announcement, onCaller: Boolean): Option[Seq[(Hash, Int)]] =
+    val key = t.bandersnatch(a.validator)
+    checks.vrfs.incrementAndGet()
+    a.intent match
+      case Intent.Initial =>
+        BandersnatchVrf
+          .thinVrfVerify(key, initialInput(t.vrfOutput), Array.emptyByteArray, a.signature, onCaller = onCaller)
+          .map(y => initialCores(t.q, y).flatMap(t.reportHashes(_)).map(_ -> 0))
+      case Intent.Later(core) =>
+        for
+          h <- t.reportHashes.lift(core).flatten
+          y <- BandersnatchVrf.thinVrfVerify(key, reportInput(t.vrfOutput, h), Array.emptyByteArray, a.signature, onCaller = onCaller)
+        yield Seq(h -> laterTranche(y, t.validators.size))
+
+  private def verifyInitialAside(t: Tracked, peer: Array[Byte], a: Announcement, receivedAt: Long): Unit =
+    val v = a.validator
     t.verifyingInitial(v) = mutable.ListBuffer.empty
     asideInFlight.incrementAndGet()
-    def conclude(signed: Boolean, known: Boolean, selected: Boolean): Unit =
+    def conclude(covered: Option[Seq[(Hash, Int)]]): Unit =
       try
         guarded {
-          t.verifying -= 1
           val meanwhile = t.verifyingInitial.remove(v).fold(Nil)(_.toList)
           if tracked.get(t.hash).exists(_ eq t) then
-            if !t.announcements.contains((0, v)) then
-              concludeAnnouncement(t, v, 0, a, peer, head, evidence, signed, known, selected)
+            if !t.accepted((v, Intent.Initial)) then concludeAnnouncement(t, peer, a, receivedAt, covered)
             meanwhile.foreach(_())
-            if t.verifying == 0 && t.heldForVerified.nonEmpty then
-              val held = t.heldForVerified.toList
-              t.heldForVerified.clear()
-              held.foreach(_())
         }
       finally asideInFlight.decrementAndGet(): Unit
     try
       verifiers.execute { () =>
-        var (signed, known, selected) = (false, false, false)
-        try
-          checks.signatures.incrementAndGet()
-          signed = Ed25519.verify(t.validators(v), announcementMessage(0, a.items, t.hash), a.signature)
-          known = signed && a.items.forall((c, h) => t.reportHashes.lift(c).flatten.contains(h))
-          selected = known && {
-            checks.vrfs.incrementAndGet()
-            BandersnatchVrf
-              .thinVrfVerify(t.bandersnatch(v), initialInput(t.vrfOutput), Array.emptyByteArray, evidence, onCaller = true)
-              .exists(y => a.items.map(_._1).toSet.subsetOf(initialCores(t.q, y).toSet))
-          }
-        catch case scala.util.control.NonFatal(e) => logger.warn(s"CE144 from validator $v not verified: ${e.getMessage}")
-        try exec.execute(() => conclude(signed, known, selected))
+        val covered =
+          try covers(t, a, onCaller = true)
+          catch
+            case scala.util.control.NonFatal(e) =>
+              logger.warn(s"CE144 from validator $v not verified: ${e.getMessage}")
+              None
+        try exec.execute(() => conclude(covered))
         catch case _: java.util.concurrent.RejectedExecutionException => asideInFlight.decrementAndGet(): Unit
       }
     catch
       case _: java.util.concurrent.RejectedExecutionException =>
-        t.verifying -= 1
         t.verifyingInitial.remove(v)
         asideInFlight.decrementAndGet(): Unit
 
-  private def verifyAnnouncement(
-      t: Tracked,
-      v: Int,
-      n: Int,
-      a: Announcement,
-      peer: Array[Byte],
-      head: Array[Byte],
-      evidence: Array[Byte]
-  ): Unit =
-    checks.signatures.incrementAndGet()
-    val signed = Ed25519.verify(t.validators(v), announcementMessage(n, a.items, t.hash), a.signature)
-    val known = signed && a.items.forall((c, h) => t.reportHashes.lift(c).flatten.contains(h))
-    val selected = known && {
-      if n == 0 then
-        checks.vrfs.incrementAndGet()
-        BandersnatchVrf
-          .thinVrfVerify(t.bandersnatch(v), initialInput(t.vrfOutput), Array.emptyByteArray, evidence)
-          .exists(y => a.items.map(_._1).toSet.subsetOf(initialCores(t.q, y).toSet))
-      else
-        decodeLaterEvidence(evidence, a.items.size, t.validators.size).toOption.exists { perReport =>
-          a.items.zip(perReport).forall { case ((_, h), (sig, noShows)) =>
-            checks.vrfs.incrementAndGet()
-            BandersnatchVrf
-              .thinVrfVerify(t.bandersnatch(v), laterInput(t.vrfOutput, h, n), Array.emptyByteArray, sig)
-              .exists { y =>
-                val needed = if negative.get(h).exists(_.nonEmpty) then 0 else noShowsNeeded(y, t.validators.size)
-                enoughNoShows(
-                  noShows,
-                  needed,
-                  h,
-                  n,
-                  t.hash,
-                  t.validators,
-                  i => t.announcements.get((n - 1, i)),
-                  checks.countedVerify
-                )
-              }
-          }
-        }
-    }
-    concludeAnnouncement(t, v, n, a, peer, head, evidence, signed, known, selected)
-
   private def concludeAnnouncement(
       t: Tracked,
-      v: Int,
-      n: Int,
-      a: Announcement,
       peer: Array[Byte],
-      head: Array[Byte],
-      evidence: Array[Byte],
-      signed: Boolean,
-      known: Boolean,
-      selected: Boolean
+      a: Announcement,
+      receivedAt: Long,
+      covered: Option[Seq[(Hash, Int)]]
   ): Unit =
-    if selected then
-      recordAnnouncement(t, v, n, a)
-      logger.debug(s"audit announcement from validator $v, tranche $n, ${a.items.size} report(s)")
-      updateAudited(t, t.lastTranche, a.items.map(_._2))
-    else
-      logger.warn(s"rejected CE144 from validator $v (signature $signed, reports $known, selection $selected)")
-      if !signed then misbehaved(peer, Offence.BadSignature)
-      logger.debug(s"CE144 rejected: key=${JamNode.hex(peer)} head=${JamNode.hex(head)} evidence=${JamNode.hex(evidence)}")
+    val core = a.intent match
+      case Intent.Initial     => -1
+      case Intent.Later(core) => core
+    covered match
+      case Some(items) if items.nonEmpty =>
+        t.accepted += ((a.validator, a.intent))
+        items.foreach((h, n) => recordAnnouncement(t, h, n, a.validator, core, receivedAt))
+        logger.debug(s"audit announcement from validator ${a.validator}: tranche(s) ${items.map(_._2).distinct.mkString(",")}")
+        updateAudited(t, items.map(_._1))
+      case Some(_) =>
+        logger.debug(s"CE144 from validator ${a.validator} for ${t.hash.toHex.take(18)} covers no report: dropped")
+      case None =>
+        logger.warn(s"rejected CE144 from validator ${a.validator} for ${t.hash.toHex.take(18)} (${a.intent}): bad VRF signature")
+        misbehaved(peer, Offence.BadSignature)
+        logger.debug(s"CE144 rejected: key=${JamNode.hex(peer)} announcement=${JamNode.hex(a.encode)}")
 
   // =========================================================================
   // CE 145 — judgment publication
   // =========================================================================
 
-  /** Sign, record and send our judgment as validator `v` of the set of `epochIndex`. */
-  private def publishJudgment(reportHash: Hash, epochIndex: Long, v: Int, keys: ValidatorKeySet, valid: Boolean): Unit =
-    val (signature, message) = signJudgment(reportHash, epochIndex, v, keys, valid)
-    recordJudgment(reportHash, epochIndex, v, valid, signature, tally = true)
-    val out = judgmentPublication(reportHash, message, valid)
-    ownJudgments.put((reportHash, v), out)
-    broadcast(out)
-    if valid then logger.info(s"published positive judgment for ${reportHash.toHex.take(18)} as validator $v")
-    else logger.warn(s"published NEGATIVE judgment for ${reportHash.toHex.take(18)} as validator $v")
-
-  private def judgmentPublication(reportHash: Hash, message: Array[Byte], valid: Boolean): AuditorService.Outgoing =
-    val guarantee =
-      if valid then None
-      else
-        val known = pools.guaranteeOf(reportHash).flatMap(JudgmentWire.encodeGuarantee.tupled)
-        if known.isEmpty then logger.warn(s"no guarantee to send with the negative judgment for ${reportHash.toHex.take(18)}")
-        known
-    val inlined = guarantee.filter(_ => inlineGuarantee).flatMap(g => JudgmentWire.encodeInline(message, Some(g)))
-    new AuditorService.Outgoing(StreamKind.JudgmentPublication, inlined.map(List(_)).getOrElse(message :: guarantee.toList))
-
-  private def signJudgment(
+  private def publishJudgment(
       reportHash: Hash,
       epochIndex: Long,
       v: Int,
       keys: ValidatorKeySet,
+      valid: Boolean,
+      tracked: Boolean
+  ): Unit =
+    val signature = signJudgment(reportHash, keys, valid)
+    recordJudgment(reportHash, epochIndex, v, valid, signature, tally = tracked)
+    judgmentPublication(reportHash, epochIndex, v, signature, valid) match
+      case Some(out) =>
+        if tracked then ownJudgments.put((reportHash, v), out)
+        broadcast(out)
+        if valid then logger.info(s"published positive judgment for ${reportHash.toHex.take(18)} as validator $v")
+        else logger.warn(s"published NEGATIVE judgment for ${reportHash.toHex.take(18)} as validator $v")
+      case None =>
+        logger.warn(s"NEGATIVE judgment for ${reportHash.toHex.take(18)} as validator $v not sent: its guarantee is unknown")
+
+  private def judgmentPublication(
+      reportHash: Hash,
+      epochIndex: Long,
+      v: Int,
+      signature: Array[Byte],
       valid: Boolean
-  ): (Array[Byte], Array[Byte]) =
+  ): Option[AuditorService.Outgoing] =
+    val guarantee = if valid then None else guaranteeFor(reportHash)
+    Option.when(valid || guarantee.nonEmpty) {
+      val judgment = Judgment(epochIndex, v, guarantee, reportHash, signature)
+      new AuditorService.Outgoing(StreamKind.JudgmentPublication, List(encodeJudgments(Seq(judgment))))
+    }
+
+  private def guaranteeFor(reportHash: Hash): Option[Guarantee] =
+    pools.guaranteeOf(reportHash).map((slot, signed) => Guarantee(slot, signed)).orElse(receivedGuarantees.get(reportHash))
+
+  private def signJudgment(reportHash: Hash, keys: ValidatorKeySet, valid: Boolean): Array[Byte] =
     val context = if valid then constants.JAM_VALID_BYTES else constants.JAM_INVALID_BYTES
-    val signature = Ed25519ZebraWrapper.sign(keys.ed25519Secret, context ++ reportHash.bytes)
-    val epoch = epochIndex.toInt
-    val msg = new java.io.ByteArrayOutputStream(JudgmentWire.JudgmentLength)
-    msg.write(epoch & 0xff); msg.write((epoch >> 8) & 0xff)
-    msg.write((epoch >> 16) & 0xff); msg.write((epoch >> 24) & 0xff)
-    msg.write(v & 0xff); msg.write((v >> 8) & 0xff)
-    msg.write(if valid then 1 else 0)
-    msg.write(reportHash.bytes.toArray)
-    msg.write(signature)
-    (signature, msg.toByteArray)
+    Ed25519ZebraWrapper.sign(keys.ed25519Secret, context ++ reportHash.bytes)
 
   /** Pool a genuine judgment by validator `v` of the set of `epoch` as dispute evidence, and with `tally` (its
     * epoch is the tracked block's) count it among the positive or negative judgments.
@@ -964,22 +877,18 @@ final class AuditorService(
 
   def judgmentHandler: io.forge.jam.network.PeerStreamHandler =
     (conn: PeerConnection, stream: MessageStream) =>
-      val parts = new JudgmentWire.Stream
+      var received = false
       stream.onMessage { msg =>
-        parts.next(msg) match
-          case JudgmentWire.Part.Judgment =>
-            if inbound.submit(conn, msg.length.toLong)(guarded(receiveJudgment(msg, conn))) then stream.finish()
-            else stream.reset()
-          case JudgmentWire.Part.Guarantee => ()
-          case JudgmentWire.Part.Batch =>
-            val taken = JudgmentWire.decodeBatch(msg).toList.flatten.forall { (judgment, _) =>
-              inbound.submit(conn, judgment.length.toLong)(guarded(receiveJudgment(judgment, conn)))
-            }
-            if taken then stream.finish() else stream.reset()
-          case JudgmentWire.Part.Malformed =>
-            logger.debug(s"bad CE145 message of ${msg.length} bytes from ${JamNode.hex(conn.peerKey).take(16)}")
-            misbehaved(conn.peerKey, Offence.Malformed)
-            stream.reset()
+        if !received then
+          received = true
+          decodeJudgments(msg) match
+            case Left(err) =>
+              logger.debug(s"bad CE145 message of ${msg.length} bytes from ${JamNode.hex(conn.peerKey).take(16)}: $err")
+              misbehaved(conn.peerKey, Offence.Malformed)
+              stream.reset()
+            case Right(js) =>
+              val taken = js.forall(j => inbound.submit(conn, j.encode.length.toLong)(guarded(receiveJudgment(j, conn))))
+              if taken then stream.finish() else stream.reset()
       }
 
   private val judgmentKeys = new PerState[ChainHead, (Long, IndexedSeq[Array[Byte]], IndexedSeq[Array[Byte]])](head =>
@@ -991,43 +900,35 @@ final class AuditorService(
     )
   )
 
-  /** A CE 145 judgment: the signature is checked first, then the judgment is recorded when a tracked block holds
-    * its report and kept for that block's import otherwise.
-    */
-  private[node] def receiveJudgment(msg: Array[Byte]): Unit = receiveJudgment(msg, null)
+  private def auditorSet(epoch: Long): Option[IndexedSeq[Array[Byte]]] =
+    val (bestEpoch, current, previous) = judgmentKeys(chain.best)
+    if epoch == bestEpoch then Some(current)
+    else if epoch == bestEpoch - 1 then Some(previous)
+    else None
 
-  /** As above, counted against the connection `source` it came on (null: not counted per source). */
-  private[node] def receiveJudgment(msg: Array[Byte], source: AnyRef): Unit =
-    if msg.length == JudgmentWire.JudgmentLength then
-      val idx = (msg(4) & 0xff) | ((msg(5) & 0xff) << 8)
-      val valid = JudgmentWire.valid(msg)
-      val reportHash = Hash(java.util.Arrays.copyOfRange(msg, 7, 39))
-      val signature = java.util.Arrays.copyOfRange(msg, 39, 103)
-      val context = if valid then constants.JAM_VALID_BYTES else constants.JAM_INVALID_BYTES
-      // The index is into the validator set of the judgment's epoch: the current one, or the previous one.
-      val epoch = io.forge.jam.core.LittleEndian.get(msg, 0, 4)
-      val (bestEpoch, current, previous) = judgmentKeys(chain.best)
-      val set =
-        if epoch == bestEpoch then Some(current)
-        else if epoch == bestEpoch - 1 then Some(previous)
-        else None
-      val signer = set.flatMap(_.lift(idx))
-      signer match
-        case Some(key) if batchJudgments =>
-          val judgment = new AuditorService.UnverifiedJudgment(msg.length, idx, valid, reportHash, signature, epoch, key, source)
-          unverifiedJudgments.add(judgment)
-          asideInFlight.incrementAndGet()
-          val taken = judgmentGate.tryExecute(judgmentVerifier, msg.length.toLong, source)(guarded(verifyQueuedJudgments()))
-          if !taken && unverifiedJudgments.remove(judgment) then
-            asideInFlight.decrementAndGet()
-            logger.debug(s"judgment from validator $idx not taken (${refusedJudgments.incrementAndGet()} so far)")
-        case _ =>
-          val genuine = signer.exists(key => Ed25519.verify(key, context ++ reportHash.bytes, signature))
-          if genuine then takeJudgment(msg.length, idx, valid, reportHash, signature, epoch, source)
-          else if set.isEmpty then
-            logger.debug(s"judgment of epoch $epoch from validator $idx ignored: not the current epoch $bestEpoch or the one before")
-          else refuseJudgment(idx, source, signer.isDefined)
-    else logger.warn(s"bad CE145 length ${msg.length}")
+  private[node] def receiveJudgments(msg: Array[Byte]): Unit =
+    decodeJudgments(msg).foreach(_.foreach(receiveJudgment(_, null)))
+
+  private[node] def receiveJudgment(j: Judgment, source: AnyRef): Unit =
+    // The index is into the validator set of the judgment's epoch: the current one, or the previous one.
+    val set = auditorSet(j.epoch)
+    val signer = set.flatMap(_.lift(j.validator))
+    signer match
+      case Some(key) if batchJudgments =>
+        val judgment = new AuditorService.UnverifiedJudgment(j, key, source)
+        unverifiedJudgments.add(judgment)
+        asideInFlight.incrementAndGet()
+        val taken = judgmentGate.tryExecute(judgmentVerifier, judgment.bytes.toLong, source)(guarded(verifyQueuedJudgments()))
+        if !taken && unverifiedJudgments.remove(judgment) then
+          asideInFlight.decrementAndGet()
+          logger.debug(s"judgment from validator ${j.validator} not taken (${refusedJudgments.incrementAndGet()} so far)")
+      case _ =>
+        val context = if j.valid then constants.JAM_VALID_BYTES else constants.JAM_INVALID_BYTES
+        val genuine = signer.exists(key => Ed25519.verify(key, context ++ j.reportHash.bytes, j.signature))
+        if genuine then takeJudgment(j, source)
+        else if set.isEmpty then
+          logger.debug(s"judgment of epoch ${j.epoch} from validator ${j.validator} ignored: not the current epoch or the one before")
+        else refuseJudgment(j.validator, source, signer.isDefined)
 
   private val unverifiedJudgments = new java.util.concurrent.ConcurrentLinkedQueue[AuditorService.UnverifiedJudgment]()
   private val judgmentVerifier = threads.single("jam-audit-judgments")
@@ -1044,40 +945,106 @@ final class AuditorService(
       if judgment == null then more = false else batch += judgment
     if batch.nonEmpty then
       try
-        val items = batch.iterator.map { j =>
-          val context = if j.valid then constants.JAM_VALID_BYTES else constants.JAM_INVALID_BYTES
-          (Ed25519PublicKey(j.key), context ++ j.reportHash.bytes, io.forge.jam.core.primitives.Ed25519Signature(j.signature))
+        val items = batch.iterator.map { u =>
+          val context = if u.judgment.valid then constants.JAM_VALID_BYTES else constants.JAM_INVALID_BYTES
+          (
+            Ed25519PublicKey(u.key),
+            context ++ u.judgment.reportHash.bytes,
+            io.forge.jam.core.primitives.Ed25519Signature(u.judgment.signature)
+          )
         }.toIndexedSeq
         val genuine =
           if items.size == 1 then Array(Ed25519.verify(items(0)._1, items(0)._2, items(0)._3)) else Ed25519.validity(items)
         batch.indices.foreach { i =>
-          val j = batch(i)
-          if genuine(i) then takeJudgment(j.bytes, j.validator, j.valid, j.reportHash, j.signature, j.epoch, j.source)
-          else refuseJudgment(j.validator, j.source, signerKnown = true)
+          val u = batch(i)
+          if genuine(i) then takeJudgment(u.judgment, u.source)
+          else refuseJudgment(u.judgment.validator, u.source, signerKnown = true)
         }
       finally asideInFlight.addAndGet(-batch.size): Unit
 
-  private def takeJudgment(
-      bytes: Int,
-      idx: Int,
-      valid: Boolean,
-      reportHash: Hash,
-      signature: Array[Byte],
-      epoch: Long,
-      source: AnyRef
-  ): Unit =
-    val taken = intake.tryExecute(exec, bytes.toLong, source) {
+  private def takeJudgment(j: Judgment, source: AnyRef): Unit =
+    val h = j.reportHash
+    val taken = intake.tryExecute(exec, j.encode.length.toLong, source) {
       guarded {
-        val holders = tracked.values.filter(_.reportSet(reportHash)).toList
+        val holders = tracked.values.filter(_.reportSet(h)).toList
+        val fresh = !j.valid && !negative.get(h).exists(_.contains(j.validator)) &&
+          !pendingJudgments.get(j.validator).exists(_.contains((h, false)))
         if holders.nonEmpty then
-          recordJudgment(reportHash, epoch, idx, valid, signature, tally = holders.exists(_.epoch == epoch))
-          holders.foreach(t => updateAudited(t, t.lastTranche, List(reportHash)))
-        else keepJudgment(reportHash, epoch, idx, valid, signature)
+          recordJudgment(h, j.epoch, j.validator, j.valid, j.signature, tally = holders.exists(_.epoch == j.epoch))
+          if !j.valid then
+            val now = clock()
+            holders.foreach(t => t.own.foreach((v, keys) => step(t, v, keys, now)))
+          holders.foreach(t => updateAudited(t, List(h)))
+        else keepJudgment(h, j.epoch, j.validator, j.valid, j.signature)
+        if fresh then onNewNegative(j, source, holders.nonEmpty)
       }
     }
     if !taken then
-      logger.debug(s"judgment from validator $idx not taken (${refusedJudgments.incrementAndGet()} so far)")
-    logger.debug(s"${if valid then "positive" else "negative"} judgment from validator $idx")
+      logger.debug(s"judgment from validator ${j.validator} not taken (${refusedJudgments.incrementAndGet()} so far)")
+    logger.debug(s"${if j.valid then "positive" else "negative"} judgment from validator ${j.validator}")
+
+  private def onNewNegative(j: Judgment, source: AnyRef, inTracked: Boolean): Unit =
+    val h = j.reportHash
+    if !j.guarantee.exists(guaranteeSigned(h, _)) then
+      logger.debug(s"negative judgment on ${h.toHex.take(18)} with a guarantee we cannot verify: not forwarded")
+    else
+      if inTracked then j.guarantee.foreach(receivedGuarantees.getOrElseUpdate(h, _))
+      val signers = auditorSet(j.epoch).getOrElse(IndexedSeq.empty)
+      val byPublic = ed25519ByPublic
+      val ours = signers.zipWithIndex.flatMap((k, i) => byPublic.get(Ed25519PublicKey(k)).map(i -> _))
+      if ours.nonEmpty then
+        val from = source match
+          case c: PeerConnection => Some(JamBytes(c.peerKey))
+          case _                 => None
+        val auditors = signers.iterator.map(JamBytes(_)).toSet
+        val out = new AuditorService.Outgoing(StreamKind.JudgmentPublication, List(encodeJudgments(Seq(j))))
+        val now = clock()
+        forwardTargets
+          .fold(distribution.peers: Iterable[PeerConnection])(_())
+          .filter(c => auditors.contains(JamBytes(c.peerKey)) && !from.contains(JamBytes(c.peerKey)))
+          .foreach(send(out, _, now))
+        if !inTracked && !untrackedAudits.contains(h) && untrackedAudits.size < AuditorService.MaxUntrackedAudits then
+          untrackedAudits.put(h, now)
+          j.guarantee.foreach(receivedGuarantees.getOrElseUpdate(h, _))
+          auditUntracked(h, source, ours, j.epoch)
+
+  private def guaranteeSigned(reportHash: Hash, g: Guarantee): Boolean =
+    val (_, current, previous) = judgmentKeys(chain.best)
+    val message = constants.JAM_GUARANTEE_BYTES ++ reportHash.bytes
+    g.signatures.map(_._1).distinct.size == g.signatures.size && g.signatures.forall { (v, sig) =>
+      Seq(current, previous).exists(_.lift(v).exists(Ed25519.verify(_, message, sig)))
+    }
+
+  private def auditUntracked(h: Hash, source: AnyRef, ours: Seq[(Int, ValidatorKeySet)], epoch: Long): Unit =
+    workers.execute(() =>
+      val first = source match
+        case c: PeerConnection => List(c)
+        case _                 => Nil
+      val report = distribution.knownReport(h).orElse {
+        (first ++ distribution.peers.filterNot(c => first.exists(_ eq c))).iterator
+          .map(distribution.requestReport(_, h))
+          .collectFirst { case Some(w) => w }
+      }
+      report match
+        case None => logger.warn(s"cannot audit ${h.toHex.take(18)} after a negative judgment: report unavailable")
+        case Some(w) =>
+          val outcome =
+            try audit.fold(auditOutcome(w))(_(w))
+            catch
+              case e: Exception =>
+                logger.warn(s"audit of ${h.toHex.take(18)} failed: $e"); None
+          outcome match
+            case None => logger.warn(s"cannot audit ${h.toHex.take(18)} after a negative judgment")
+            case Some(valid) =>
+              auditsDoneCount.incrementAndGet()
+              verdicts.put(h, java.lang.Boolean.valueOf(valid))
+              exec.execute(() =>
+                guarded(
+                  if untrackedAudits.contains(h) then
+                    ours.foreach((v, keys) => publishJudgment(h, epoch, v, keys, valid, tracked = false))
+                )
+              )
+    )
 
   private def refuseJudgment(idx: Int, source: AnyRef, signerKnown: Boolean): Unit =
     logger.warn(s"rejected judgment with bad signature from claimed validator $idx")
@@ -1087,8 +1054,6 @@ final class AuditorService(
 
   /** Keep a genuine judgment whose report no tracked block holds: the block that makes the report available may
     * not be imported yet, and a judgment taken is not sent to us again (unless finality lags). Anyone can replay a
-    * validator's old judgments and a
-    * validator can sign any hash, so each validator's oldest goes when it has more than a few waiting.
     */
   private def keepJudgment(reportHash: Hash, epoch: Long, v: Int, valid: Boolean, signature: Array[Byte]): Unit =
     val mine = pendingJudgments.getOrElseUpdate(v, mutable.LinkedHashMap.empty)
@@ -1110,44 +1075,36 @@ final class AuditorService(
 
   private[node] def bufferSizes: (Int, Int, Int, Int) =
     observed(
-        (
-          (positive.keySet ++ negative.keySet).size,
-          positive.valuesIterator.map(_.size).sum + negative.valuesIterator.map(_.size).sum,
-          pendingJudgments.valuesIterator.map(_.size).sum,
-          pendingAnnouncements.valuesIterator.map(_.size).sum
-        )
+      (
+        (positive.keySet ++ negative.keySet).size,
+        positive.valuesIterator.map(_.size).sum + negative.valuesIterator.map(_.size).sum,
+        pendingJudgments.valuesIterator.map(_.size).sum,
+        pendingAnnouncements.valuesIterator.map(_.size).sum
       )
+    )
 
   private[node] def auditedStateConsistent: Boolean =
     observed(
-        tracked.values.forall { t =>
-          t.auditedAt == Int.MinValue || t.reportSet.forall { h =>
-            val fresh = audited(
-              t.announcedByReport.getOrElse(h, AuditorService.NoAnnouncements),
-              positive.getOrElse(h, AuditorService.NoOne),
-              negative.getOrElse(h, AuditorService.NoOne),
-              t.validators.size,
-              t.auditedAt,
-              t.watchedFrom,
-              t.lost
-            )
-            fresh == !t.unaudited(h)
-          }
-        }
-      )
+      tracked.values.forall { t =>
+        t.auditedAt == Long.MinValue || t.reportSet.forall(h => reportAudited(t, h, t.auditedAt) == !t.unaudited(h))
+      }
+    )
 
   private[node] def trackedSelection(hash: Hash): Option[(Array[Byte], IndexedSeq[Option[Hash]], Long)] =
     observed(tracked.get(hash).map(t => (t.vrfOutput, t.reportHashes, t.epoch)))
 
   /** A_n(w) of the blocks being audited: the validators recorded as announcing `reportHash` in `tranche`. */
   private[node] def announcersOf(reportHash: Hash, tranche: Int): Set[Int] =
-    observed( tracked.valuesIterator.flatMap(_.announced.getOrElse((reportHash, tranche), Nil)).toSet)
+    observed(tracked.valuesIterator.flatMap(_.announced.get((reportHash, tranche)).fold(Nil)(_.keys)).toSet)
 
   /** Validators recorded as judging `reportHash` valid and invalid. */
   private[node] def judgesOf(reportHash: Hash): (Set[Int], Set[Int]) =
     observed(
-        (positive.getOrElse(reportHash, Set.empty).toSet, negative.getOrElse(reportHash, Set.empty).toSet)
-      )
+      (positive.getOrElse(reportHash, Set.empty).toSet, negative.getOrElse(reportHash, Set.empty).toSet)
+    )
+
+  private[node] def responsibilitiesOf(hash: Hash): Map[Int, Set[Hash]] =
+    observed(tracked.get(hash).fold(Map.empty[Int, Set[Hash]])(_.responsible.view.mapValues(_.toSet).toMap))
 
   // =========================================================================
   // helpers
@@ -1212,21 +1169,15 @@ object AuditorService extends LazyLogging:
     */
   val ReExecutionWaitMillis: Long = 120_000L
 
+  val AuditRetrySeconds: Long = 8L
+
   /** Audits fetching their bundles at once. */
   val FetchThreads: Int = 4
 
   val JudgmentBatch: Int = 1024
 
-  private final class UnverifiedJudgment(
-      val bytes: Int,
-      val validator: Int,
-      val valid: Boolean,
-      val reportHash: Hash,
-      val signature: Array[Byte],
-      val epoch: Long,
-      val key: Array[Byte],
-      val source: AnyRef
-  )
+  private final class UnverifiedJudgment(val judgment: AuditSelection.Judgment, val key: Array[Byte], val source: AnyRef):
+    val bytes: Int = judgment.encode.length
 
   def verifyThreads: Int = math.max(2, Runtime.getRuntime.availableProcessors() / 2)
 
@@ -1243,15 +1194,15 @@ object AuditorService extends LazyLogging:
   private val AnnouncementRecord: Byte = 0
   private val TallyRecord: Byte = 1
 
-  private val EvidenceRecord: Byte = 2
+  private val OutgoingRecord: Byte = 3
 
   private def blockPrefix(slot: Long, block: Hash): String = f"$RecordPrefix$slot%016x:${block.toHex}:"
 
-  private def announcementKey(slot: Long, block: Hash, tranche: Int, validator: Int): String =
-    f"${blockPrefix(slot, block)}a:$tranche%02x:$validator%04x"
+  private def announcementKey(slot: Long, block: Hash, report: Hash, tranche: Int, validator: Int): String =
+    f"${blockPrefix(slot, block)}a:$tranche%04x:$validator%04x:${report.toHex}"
 
-  private def evidenceKey(slot: Long, block: Hash, tranche: Int, validator: Int): String =
-    f"${blockPrefix(slot, block)}e:$tranche%02x:$validator%04x"
+  private def outgoingKey(slot: Long, block: Hash, core: Int, validator: Int): String =
+    f"${blockPrefix(slot, block)}o:${core + 1}%04x:$validator%04x"
 
   private[node] final class Outgoing(val kind: Byte, val messages: List[Array[Byte]]):
     private val peers = new ConcurrentHashMap[JamBytes, Outgoing.Peer]()
@@ -1314,19 +1265,9 @@ object AuditorService extends LazyLogging:
   val MaxQueuedMessages: Int = 4096
   val MaxQueuedBytes: Long = 32L * 1024 * 1024
 
+  val MaxAnnouncementsPerMessage: Int = 4096
 
-  /** Announcements kept per validator for blocks not imported yet. A validator announces once per block and
-    * tranche, a tranche lasts eight seconds and an announced block is at most an import away, so an honest validator
-    * has one or two waiting (tranche 0 of the last block or two).
-    */
-  val PendingAnnouncementsPerPeer: Int = 4
-
-  /** Largest announcement (head and evidence) kept for a block not imported yet. Tranche 0, the one that can outrun
-    * an import, is under 600 bytes with all ten cores drawn (34 per report, a 64-byte signature, a 96-byte VRF proof);
-    * this leaves room for a later tranche carrying a few dozen no-shows. With the per-validator count it bounds the
-    * buffer at 16 KiB per validator.
-    */
-  val MaxPendingAnnouncementBytes: Int = 4096
+  val PendingAnnouncementsPerPeer: Int = 16
 
   /** Judgments kept per validator for reports no tracked block holds yet. A validator draws at most
     * [[AuditSelection.InitialCores]] reports of a block in tranche 0; twice that leaves room for a second block
@@ -1334,31 +1275,29 @@ object AuditorService extends LazyLogging:
     */
   val PendingJudgmentsPerValidator: Int = 2 * AuditSelection.InitialCores
 
-  private[node] final class Checks:
-    val signatures = new java.util.concurrent.atomic.AtomicLong()
-    val vrfs = new java.util.concurrent.atomic.AtomicLong()
-    val noShowSignatures = new java.util.concurrent.atomic.AtomicLong()
+  val MaxFinalizedAuditSeconds: Long = 600L
 
-    val countedVerify: (Array[Byte], Array[Byte], Array[Byte]) => Boolean = (key, message, signature) =>
-      noShowSignatures.incrementAndGet()
-      Ed25519.verify(key, message, signature)
+  val MaxUntrackedAudits: Int = 64
+  val UntrackedAuditMillis: Long = 600_000L
+
+  private[node] final class Checks:
+    val vrfs = new java.util.concurrent.atomic.AtomicLong()
 
   val AttemptsPerAnnouncer: Int = 3
 
   val MaxRefusedBlocks: Int = 1024
 
-  private[node] final class RefusedTranches(capacity: Int):
-    private val byBlock = mutable.LinkedHashMap.empty[Hash, Set[Int]]
+  private[node] final class RefusedBlocks(capacity: Int):
+    private val blocks = mutable.LinkedHashSet.empty[Hash]
 
-    def note(block: Hash, tranche: Int): Unit = synchronized {
-      byBlock.update(block, byBlock.getOrElse(block, Set.empty[Int]) + tranche)
-      while byBlock.size > capacity do byBlock.remove(byBlock.head._1)
+    def note(block: Hash): Unit = synchronized {
+      blocks += block
+      while blocks.size > capacity do blocks.remove(blocks.head)
     }
 
-    def take(block: Hash): Set[Int] = synchronized(byBlock.remove(block).getOrElse(Set.empty))
+    def take(block: Hash): Boolean = synchronized(blocks.remove(block))
 
   private val NoOne: scala.collection.Set[Int] = Set.empty[Int]
-  private val NoAnnouncements: scala.collection.Map[Int, scala.collection.Set[Int]] = Map.empty
 
   /** CE 147 against up to `maxPeers` open peers in turn, within `totalBudgetMs` overall. Each peer gets its share of
     * the budget, so a silent one leaves time for the others.

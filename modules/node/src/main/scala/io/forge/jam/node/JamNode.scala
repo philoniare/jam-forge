@@ -50,7 +50,6 @@ final case class NodeConfig(
       * real network: the node's guarantors become culprits.
       */
     tamperReports: Boolean = false,
-    inlineJudgmentGuarantee: Boolean = false,
     /** Loopback port of the local submission endpoint ([[SubmitServer]]), from `--submit-port N`. */
     submitPort: Option[Int] = None,
     /** First retry delay for a lost bootnode connection; doubles per failed
@@ -396,14 +395,7 @@ final class JamNode(
     assurer = Some(a)
     chain.onImported("assurer")((head, _) => if !catchingUp then a.onImported(head))
 
-  /** Enable the auditor role: reports that become available are audited per the tranche
-    * rules, announced on CE 144 and judged on CE 145. Tranche 0 starts at the block's slot, or at import without
-    * slot ticking. Returns the service for verdict inspection.
-    */
   def enableAuditing(keys: Seq[ValidatorKeySet]): AuditorService =
-    val origin: (Long, Long) => Long =
-      if nodeConfig.slotTicking then (slot, _) => slotClock.slotStartMillis(slot)
-      else (_, importedAt) => importedAt
     val a = new AuditorService(
       chain,
       distribution,
@@ -411,7 +403,6 @@ final class JamNode(
       pools,
       keys,
       egress,
-      trancheOrigin = origin,
       sharedRefinePool = Some(refinePool),
       store = roleStore,
       inbound = inbound,
@@ -419,7 +410,9 @@ final class JamNode(
       misbehaved = reportFault,
       threads = threads,
       telemetry = telemetry,
-      inlineGuarantee = nodeConfig.inlineJudgmentGuarantee
+      forwardTargets = Some(() =>
+        peers.gridNeighbours.fold(distribution.peers)(_.toList.flatMap(k => distribution.connectionsTo(k.toArray)))
+      )
     )
     a.onDisregard(h =>
       chain.disregard(h) match
@@ -942,7 +935,7 @@ final class JamNode(
 
   /** Drop pooled tickets that `block` included (whoever authored it) and,
     * at an epoch change, every ticket entered for an earlier epoch: their
-    * proofs are bound to that epoch's η_2 and γ_z (GP 0.8.0 §safrole).
+    * proofs are bound to that epoch's η_2 and γ_z.
     */
   private def pruneTickets(head: ChainHead, block: io.forge.jam.core.types.block.Block): Unit =
     val ids = block.extrinsic.tickets.flatMap(t =>

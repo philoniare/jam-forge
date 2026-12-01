@@ -105,7 +105,7 @@ class CommandLineSpec extends AnyFunSuite with Matchers:
     finality("--announced-finality") shouldBe Main.Finality.Peers
   }
 
-  test("--dev-validator is taken on any chain, as polkajam takes it, with a warning where the chain's key is another") {
+  test("--dev-validator is taken on any chain, with a warning where the chain's key is another") {
     val devKeys = (0 until 6).map(i => ValidatorKeySet.dev(i).ed25519Public)
     for i <- 0 until 6 do
       Main.devValidatorRefusal(i, devKeys) shouldBe None
@@ -134,7 +134,7 @@ class CommandLineSpec extends AnyFunSuite with Matchers:
     Main.isTrivialSeed(new Array[Byte](31)) shouldBe false
   }
 
-  test("the RPC listens on every address unless --rpc-listen-ip names one, as polkajam's does, whatever --listen-ip is") {
+  test("the RPC listens on every address unless --rpc-listen-ip names one, whatever --listen-ip is") {
     val v6 = java.net.InetAddress.getByName("::")
     val v4 = java.net.InetAddress.getByName("0.0.0.0")
     Main.rpcListenHost(Map.empty, v6) shouldBe "0:0:0:0:0:0:0:0"
@@ -170,10 +170,10 @@ class CommandLineSpec extends AnyFunSuite with Matchers:
     val cl = parsed(
       "run", "--sync-from", "0x" + "ab" * 32, "--prune-history", "--metrics-port", "9615", "--metrics-listen-ip", "0.0.0.0",
       "--rpc-methods", "safe", "--finality-peers", "1", "--beefy", "--submit-port", "8080", "--reuse-port",
-      "--era-start", "1700000000", "--inline-judgment-guarantee", "--fault-tamper-reports",
+      "--era-start", "1700000000", "--fault-tamper-reports",
       "--bandersnatch-key", "/k", "--ed25519-key", "/e"
     )
-    cl.flags shouldBe Set("--prune-history", "--beefy", "--reuse-port", "--inline-judgment-guarantee", "--fault-tamper-reports")
+    cl.flags shouldBe Set("--prune-history", "--beefy", "--reuse-port", "--fault-tamper-reports")
     cl.options.keySet shouldBe Set(
       "sync-from", "metrics-port", "metrics-listen-ip", "rpc-methods", "finality-peers", "submit-port", "era-start",
       "bandersnatch-key", "ed25519-key"

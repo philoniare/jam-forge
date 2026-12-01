@@ -3,7 +3,7 @@ package io.forge.jam.node
 import java.util.concurrent.{CompletableFuture, ConcurrentLinkedQueue, CountDownLatch, ExecutorService, Executors, TimeUnit}
 import java.util.concurrent.atomic.{AtomicInteger, AtomicLong}
 
-import io.forge.jam.core.{ChainConfig, Hashing, JamBytes}
+import io.forge.jam.core.{ChainConfig, Hashing, JamBytes, constants}
 import io.forge.jam.core.codec.JamCodecs.encode
 import io.forge.jam.core.primitives.{CoreIndex, Ed25519Signature, Gas, Hash, Timeslot, ValidatorIndex}
 import io.forge.jam.core.types.block.Block
@@ -65,22 +65,22 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       val now: AtomicLong,
       ticks: AtomicInteger,
       hold: Hold,
-      distribution: DistributionService,
+      val distribution: DistributionService,
       val step: AtomicLong,
       val pools: ExtrinsicPools,
-      workReport: WorkReport
+      val workReport: WorkReport
   ):
     @volatile var auditor: AuditorService = make()
-    val items: Seq[(Int, Hash)] = Seq(0 -> report)
-
     val guarantee: GuaranteeExtrinsic =
       GuaranteeExtrinsic(
         workReport,
         Timeslot(UInt(7)),
         List(2, 3).map(v => GuaranteeSignature(ValidatorIndex(v), Ed25519Signature(Array.fill[Byte](64)(v.toByte))))
       )
-    val guaranteeMessage: Array[Byte] =
-      Array[Byte](7, 0, 0, 0, 2) ++ Array[Byte](2, 0) ++ Array.fill[Byte](64)(2) ++ Array[Byte](3, 0) ++ Array.fill[Byte](64)(3)
+    val guaranteeWire: Guarantee = Guarantee(7L, List(2, 3).map(v => v -> Array.fill[Byte](64)(v.toByte)))
+
+    def signedGuarantee(by: Seq[Int]): Guarantee =
+      Guarantee(7L, by.map(v => v -> Ed25519ZebraWrapper.sign(devKeys(v).ed25519Secret, constants.JAM_GUARANTEE_BYTES ++ report.bytes)))
 
     def include(): Unit = pools.recordCredentials(block.header.parent, 9L, List(guarantee))
 
@@ -95,7 +95,7 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       peer
     val y: Array[Byte] = BandersnatchVrf.getVrfOutput(block.header.entropySource.toArray).get
 
-    def at(n: Int): Unit = now.set(n * TrancheSeconds * 1000L + 1000L)
+    def at(seconds: Long): Unit = now.set(seconds * 1000L)
 
     def settle(): Unit =
       val c = ticks.get
@@ -119,29 +119,31 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
 
     def track(): Unit = auditor.onImported(ChainHead(blockHash, block.header.slot.toLong, Hash.zero), block)
 
-    def announcement(v: Int, n: Int, its: Seq[(Int, Hash)] = items): Announcement =
-      Announcement(its, Ed25519ZebraWrapper.sign(devKeys(v).ed25519Secret, announcementMessage(n, its, blockHash)))
-
     def s0(v: Int): Array[Byte] =
       BandersnatchWrapper.thinVrfSign(devKeys(v).bandersnatchSecret, initialInput(y), Array.emptyByteArray)
 
-    def sn(v: Int, n: Int): Array[Byte] =
-      BandersnatchWrapper.thinVrfSign(devKeys(v).bandersnatchSecret, laterInput(y, report, n), Array.emptyByteArray)
+    def sr(v: Int): Array[Byte] =
+      BandersnatchWrapper.thinVrfSign(devKeys(v).bandersnatchSecret, reportInput(y, report), Array.emptyByteArray)
 
-    def yn(v: Int, n: Int): Array[Byte] = BandersnatchVrf.getVrfOutput(sn(v, n)).get
+    def trancheOf(v: Int): Int = laterTranche(BandersnatchVrf.getVrfOutput(sr(v)).get, devKeys.size)
 
-    def escalatingFor(n: Int, noShows: Int): Int =
-      (2 to 5).find(v => peerEscalates(yn(v, n), devKeys.size, noShows)).getOrElse(fail("no validator escalates"))
+    def initial(v: Int): Announcement = Announcement(blockHash, v, Intent.Initial, s0(v))
+    def later(v: Int): Announcement = Announcement(blockHash, v, Intent.Later(0), sr(v))
 
-    def announce0(v: Int, source: AnyRef = null): Boolean =
-      auditor.receiveAnnouncement(devKeys(v).ed25519Public, encodeHead(blockHash, 0, announcement(v, 0)), s0(v), source)
+    def announce(v: Int, a: Announcement, source: AnyRef = null): Boolean =
+      auditor.receiveAnnouncements(devKeys(v).ed25519Public, encodeAnnouncements(Seq(a)), source)
+
+    def announce0(v: Int, source: AnyRef = null): Boolean = announce(v, initial(v), source)
 
     def judge(v: Int, valid: Boolean = true): Unit =
-      auditor.receiveJudgment(AuditFlood.judgment(v, devKeys(v), report, valid))
+      auditor.receiveJudgments(AuditFlood.judgment(v, devKeys(v), report, valid))
 
-    def inlineNegative(v: Int): Array[Byte] =
-      val negative = AuditFlood.judgment(v, devKeys(v), report, valid = false)
-      negative.take(7) ++ guaranteeMessage ++ negative.drop(7)
+    def judgment(v: Int, valid: Boolean, guarantee: Option[Guarantee] = None): Judgment =
+      val context = if valid then constants.JAM_VALID_BYTES else constants.JAM_INVALID_BYTES
+      Judgment(0L, v, guarantee, report, Ed25519ZebraWrapper.sign(devKeys(v).ed25519Secret, context ++ report.bytes))
+
+    def negative(v: Int, guarantee: Guarantee = guaranteeWire): Array[Byte] =
+      encodeJudgments(Seq(judgment(v, valid = false, Some(guarantee))))
 
     def publish(keys: ValidatorKeySet, messages: Array[Byte]*): Unit =
       val handler: PeerStreamHandler = auditor.judgmentHandler
@@ -156,33 +158,24 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       stream.finish()
 
   private final class Peer:
-    val announcements = new ConcurrentLinkedQueue[(Array[Byte], Array[Byte])]()
+    val announcements = new ConcurrentLinkedQueue[Array[Byte]]()
     val judgments = new ConcurrentLinkedQueue[Array[Byte]]()
-
-    val guarantees = new ConcurrentLinkedQueue[Array[Byte]]()
     val opens = new AtomicInteger()
     def received: (Int, Int) = (announcements.size, judgments.size)
     val handlers: Byte => Option[PeerStreamHandler] = kind =>
       if kind == StreamKind.AuditAnnouncement then
         Some((_: PeerConnection, stream: MessageStream) =>
-          val parts = scala.collection.mutable.ListBuffer.empty[Array[Byte]]
           stream.onMessage { m =>
-            parts += m
-            if parts.size == 2 then
-              announcements.add((parts(0), parts(1)))
-              stream.finish()
+            announcements.add(m)
+            stream.finish()
           }
           ()
         )
       else if kind == StreamKind.JudgmentPublication then
         Some((_: PeerConnection, stream: MessageStream) =>
-          var first = true
           stream.onMessage { m =>
-            if first then
-              first = false
-              judgments.add(m)
-              stream.finish()
-            else guarantees.add(m): Unit
+            judgments.add(m)
+            stream.finish()
           }
           ()
         )
@@ -216,8 +209,7 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       vrfSign: (Array[Byte], Array[Byte], Array[Byte]) => Array[Byte],
       audit: Option[WorkReport => Option[Boolean]] = None,
       egressOf: () => ExecutorService = () => Executors.newSingleThreadExecutor(),
-      maxResendsPerTick: Int = AuditorService.MaxResendsPerTick,
-      inlineGuarantee: Boolean = false
+      maxResendsPerTick: Int = AuditorService.MaxResendsPerTick
   )(body: Fixture => Unit): Unit =
     val genesis = loadGenesis().getOrElse(cancel("dev genesis (jamtestvectors/traces/fuzzy/genesis.json) not available"))
     val spec = ChainSpec(
@@ -280,8 +272,7 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
           threads = threads,
           vrfSign = vrfSign,
           audit = audit,
-          maxResendsPerTick = maxResendsPerTick,
-          inlineGuarantee = inlineGuarantee
+          maxResendsPerTick = maxResendsPerTick
         )
       val f = Fixture(make, chain, store, block, blockHash, Hashing.blake2b256(report.encode.toArray), now, ticks, hold, node.distribution, step, node.pools, report)
       try body(f)
@@ -292,34 +283,55 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       if node != null then node.shutdownStorageOnly()
       cleanup(dir)
 
-  test("an empty tranche that has ended counts: a tranche-0 no-show nobody escalated for leaves the block audited from tranche 2") {
+  test("U(r): a tranche whose announcers all judged positively counts once it is 2 s old") {
     withAuditor { f =>
       f.track()
       f.announce0(1) shouldBe true
       f.settle()
       f.auditor.announcersOf(f.report, 0) shouldBe Set(1)
       f.audited shouldBe false
-      f.at(1); f.settle()
+      f.judge(1); f.drain()
       f.audited shouldBe false
       f.at(2); f.settle()
       f.audited shouldBe true
       f.auditor.auditedStateConsistent shouldBe true
-      val v = f.escalatingFor(1, noShows = 1)
-      f.auditor.receiveAnnouncement(
-        devKeys(v).ed25519Public,
-        encodeHead(f.blockHash, 1, f.announcement(v, 1)),
-        encodeLaterEvidence(Seq(f.sn(v, 1) -> Seq(NoShow(1, f.announcement(1, 0)))))
-      )
-      f.drain()
-      f.auditor.announcersOf(f.report, 1) shouldBe Set(v)
+      f.judge(4, valid = false); f.drain()
       f.audited shouldBe false
       f.auditor.auditedStateConsistent shouldBe true
-      f.judge(v); f.drain()
+    }
+  }
+
+  test("a no-show triggers the next tranche C_noshow-seconds after its announcement; a later announcer that judges fills it") {
+    withAuditor { f =>
+      f.track()
+      f.announce0(2)
+      f.at(2); f.settle()
+      f.audited shouldBe false
+      f.at(20); f.settle()
+      f.audited shouldBe false
+      f.at(21); f.settle()
+      f.audited shouldBe false
+      f.trancheOf(3) shouldBe 1
+      f.announce(3, f.later(3)) shouldBe true
+      f.drain()
+      f.auditor.announcersOf(f.report, 1) shouldBe Set(3)
+      f.judge(3); f.drain()
+      f.audited shouldBe false
+      f.at(23); f.settle()
       f.audited shouldBe true
-      f.judge(3, valid = false); f.drain()
+      f.auditor.auditedStateConsistent shouldBe true
+    }
+  }
+
+  test("a block nobody announces is never audited by tranche age alone; a third judging positively audits it") {
+    withAuditor { f =>
+      f.track()
+      f.at(60); f.settle()
       f.audited shouldBe false
-      f.at(4); f.settle()
+      f.judge(2); f.drain()
       f.audited shouldBe false
+      f.judge(3); f.drain()
+      f.audited shouldBe true
       f.auditor.auditedStateConsistent shouldBe true
     }
   }
@@ -329,39 +341,35 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       f.chain.parentStateMissing = true
       f.track()
       f.audited shouldBe false
-      f.at(3); f.settle()
+      f.at(30); f.settle()
       f.audited shouldBe false
     }
   }
 
-  test("a block first tracked in tranche 3 waits for an empty tranche it watched from start to end") {
-    withAuditor { f =>
-      f.at(3)
-      f.track()
-      f.settle()
-      f.audited shouldBe false
-      f.at(4); f.settle()
-      f.audited shouldBe false
-      f.at(5); f.settle()
-      f.audited shouldBe true
-      f.auditor.auditedStateConsistent shouldBe true
-    }
-  }
+  private def floodMessage(): Array[Byte] =
+    val header = new Array[Byte](32)
+    scala.util.Random.nextBytes(header)
+    encodeAnnouncements(Seq(Announcement(Hash(header), 0, Intent.Initial, new Array[Byte](96))))
 
-  test("a tranche-0 announcement refused while the intake is full in all keeps tranche 0 from counting; tranche 1 still does") {
+  test("after an announcement was refused while the intake was full in all, only positive judgments count") {
     withAuditor { f =>
       f.track()
       f.settle()
       f.whileHeld {
-        f.auditor.receiveAnnouncement(devKeys(5).ed25519Public, Array[Byte](0), new Array[Byte](AuditorService.MaxQueuedBytes.toInt), "flood") shouldBe true
+        (0 until AuditorService.MaxQueuedMessages).foreach { i =>
+          f.auditor.receiveAnnouncements(devKeys(5).ed25519Public, floodMessage(), s"flood $i") shouldBe true
+        }
         f.announce0(1, source = "validator 1") shouldBe false
       }
       f.drain()
       f.auditor.announcersOf(f.report, 0) shouldBe Set.empty
-      f.at(1); f.settle()
+      f.announce0(1) shouldBe true
+      f.judge(1)
+      f.at(5); f.settle()
       f.audited shouldBe false
       f.auditor.auditedStateConsistent shouldBe true
-      f.at(2); f.settle()
+      f.judge(2)
+      f.drain()
       f.audited shouldBe true
       f.auditor.auditedStateConsistent shouldBe true
     }
@@ -374,13 +382,15 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       val source = "validator 1"
       f.whileHeld {
         (1 to AuditorService.MaxQueuedMessages / 4).foreach { _ =>
-          f.auditor.receiveAnnouncement(devKeys(1).ed25519Public, Array[Byte](0), Array.emptyByteArray, source) shouldBe true
+          f.auditor.receiveAnnouncements(devKeys(1).ed25519Public, floodMessage(), source) shouldBe true
         }
         f.announce0(1, source) shouldBe false
       }
       f.drain()
       f.auditor.announcersOf(f.report, 0) shouldBe Set.empty
-      f.at(1); f.settle()
+      f.announce0(1) shouldBe true
+      f.judge(1)
+      f.at(2); f.settle()
       f.audited shouldBe true
       f.auditor.auditedStateConsistent shouldBe true
     }
@@ -393,27 +403,31 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       f.drain()
       f.auditor.announcersOf(f.report, 0) shouldBe Set(1)
       val stored = f.store.size
-      (f.auditor.checks.signatures.get, f.auditor.checks.vrfs.get) shouldBe (1L, 1L)
+      f.auditor.checks.vrfs.get shouldBe 1L
       (1 to 5).foreach(_ => f.announce0(1) shouldBe true)
       f.drain()
-      (f.auditor.checks.signatures.get, f.auditor.checks.vrfs.get) shouldBe (1L, 1L)
+      f.auditor.checks.vrfs.get shouldBe 1L
       f.store.size shouldBe stored
     }
   }
 
-  test("an announcement with a bad signature costs no VRF check, and a fourth attempt is not verified at all") {
+  test("an announcement with a bad VRF signature is refused, and a fourth attempt is not verified at all") {
     withAuditor { f =>
       f.track(); f.settle()
-      val forged = encodeHead(f.blockHash, 0, Announcement(f.items, new Array[Byte](64)))
-      f.auditor.receiveAnnouncement(devKeys(2).ed25519Public, forged, f.s0(2)) shouldBe true
+      f.announce(1, Announcement(f.blockHash, devKeys.size, Intent.Initial, f.s0(1)))
+      f.announce(1, Announcement(f.blockHash, 1, Intent.Later(1), f.sr(1)))
       f.drain()
-      (f.auditor.checks.signatures.get, f.auditor.checks.vrfs.get) shouldBe (1L, 0L)
-      (1 to 3).foreach(_ => f.auditor.receiveAnnouncement(devKeys(2).ed25519Public, forged, f.s0(2)))
+      f.auditor.checks.vrfs.get shouldBe 0L
+      val forged = Announcement(f.blockHash, 2, Intent.Initial, f.s0(3))
+      f.announce(2, forged) shouldBe true
       f.drain()
-      (f.auditor.checks.signatures.get, f.auditor.checks.vrfs.get) shouldBe (3L, 0L)
+      f.auditor.checks.vrfs.get shouldBe 1L
+      (1 to 3).foreach(_ => f.announce(2, forged))
+      f.drain()
+      f.auditor.checks.vrfs.get shouldBe 3L
       f.announce0(2) shouldBe true
       f.drain()
-      f.auditor.checks.signatures.get shouldBe 3L
+      f.auditor.checks.vrfs.get shouldBe 3L
       f.auditor.announcersOf(f.report, 0) shouldBe Set.empty
       f.announce0(3) shouldBe true
       f.drain()
@@ -421,89 +435,47 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
     }
   }
 
-  test("forged no-shows: a claim list longer than the validator set is refused unread; the first forged one ends the check") {
+  test("a later announcement counts in its own tranche N(r); from a validator in A(r, 0) it is ignored, and an initial one replaces it") {
     withAuditor { f =>
       f.track(); f.settle()
-      val v = 4
-      val head = encodeHead(f.blockHash, 1, f.announcement(v, 1))
-      def send(noShows: Seq[NoShow]): Unit =
-        f.auditor.receiveAnnouncement(devKeys(v).ed25519Public, head, encodeLaterEvidence(Seq(f.sn(v, 1) -> noShows)))
-        f.drain()
-      val forged = NoShow(1, Announcement(f.items, new Array[Byte](64)))
-      val genuine = (0 until 6).filter(_ != v).map(i => NoShow(i, f.announcement(i, 0)))
-      send(forged +: Seq.tabulate(999)(i => genuine(i % genuine.size)))
-      (f.auditor.checks.vrfs.get, f.auditor.checks.noShowSignatures.get) shouldBe (0L, 0L)
-      send(forged +: genuine.filter(_.validator != 1))
-      (f.auditor.checks.vrfs.get, f.auditor.checks.noShowSignatures.get) shouldBe (1L, 1L)
-      f.auditor.announcersOf(f.report, 1) shouldBe Set.empty
-    }
-  }
-
-  test("a later-tranche announcement needs exactly as many proven no-shows as its VRF output asks for") {
-    withAuditor { f =>
-      f.track(); f.settle()
-      Seq(1, 2, 3).foreach(f.announce0(_))
+      f.announce(4, f.later(4)) shouldBe true
       f.drain()
-      f.auditor.announcersOf(f.report, 0) shouldBe Set(1, 2, 3)
-      val v = 4
-      val needed = noShowsNeeded(f.yn(v, 1), devKeys.size)
-      needed should (be >= 1 and be <= 3)
-      val head = encodeHead(f.blockHash, 1, f.announcement(v, 1))
-      def send(count: Int): Unit =
-        val noShows = Seq(1, 2, 3).take(count).map(i => NoShow(i, f.announcement(i, 0)))
-        f.auditor.receiveAnnouncement(devKeys(v).ed25519Public, head, encodeLaterEvidence(Seq(f.sn(v, 1) -> noShows)))
-        f.drain()
-      send(needed - 1)
-      f.auditor.announcersOf(f.report, 1) shouldBe Set.empty
-      send(needed)
-      f.auditor.announcersOf(f.report, 1) shouldBe Set(v)
-      f.auditor.checks.noShowSignatures.get shouldBe 0L
+      f.auditor.announcersOf(f.report, f.trancheOf(4)) shouldBe Set(4)
+      f.announce0(1)
+      f.announce(1, f.later(1))
+      f.drain()
+      f.auditor.announcersOf(f.report, f.trancheOf(1)) should not contain 1
+      f.announce0(4)
+      f.drain()
+      f.auditor.announcersOf(f.report, 0) shouldBe Set(1, 4)
+      f.auditor.announcersOf(f.report, f.trancheOf(4)) should not contain 4
+      f.auditor.auditedStateConsistent shouldBe true
     }
   }
 
-  test("a later-tranche VRF signature is made once per (block, report, tranche), not at every tick") {
-    // Our validator must not escalate by itself in tranches 1 and 2, or there is nothing to count across ticks.
-    // Which validators do depends on the block's VRF output, so the first that fits is taken.
-    def runAs(own: Int): Boolean =
-      val later = new AtomicInteger()
-      var ran = false
-      val signer: (Array[Byte], Array[Byte], Array[Byte]) => Array[Byte] = (secret, input, aux) =>
-        if input.length == initialInput(new Array[Byte](32)).length then Array.emptyByteArray
-        else
-          later.incrementAndGet()
-          BandersnatchWrapper.thinVrfSign(secret, input, aux)
-      withAuditorKeys(Seq(devKeys(own)), signer) { f =>
-        val quiet = Seq(1, 2).forall(n => !escalates(BandersnatchVrf.getVrfOutput(f.sn(own, n)).get, devKeys.size, 1))
-        // Validator 1 is the tranche-0 no-show; another validator's escalation in tranche 1 brings us to tranche 2.
-        val escalating = devKeys.indices.filter(v => v != own && v != 1).find(v => peerEscalates(f.yn(v, 1), devKeys.size, 1))
-        if quiet && escalating.isDefined then
-          val w = escalating.get
-          f.track()
-          f.announce0(1) shouldBe true // a tranche-0 no-show for tranche 1
-          f.settle()
-          later.get shouldBe 0
-          f.at(1)
-          (0 until 20).foreach(_ => f.settle())
-          later.get shouldBe 1
-          f.auditor.receiveAnnouncement(
-            devKeys(w).ed25519Public,
-            encodeHead(f.blockHash, 1, f.announcement(w, 1)),
-            encodeLaterEvidence(Seq(f.sn(w, 1) -> Seq(NoShow(1, f.announcement(1, 0)))))
-          )
-          f.drain()
-          f.at(2)
-          (0 until 20).foreach(_ => f.settle())
-          later.get shouldBe 2
-          ran = true
-      }
-      ran
-
-    val own = devKeys.indices.filter(_ != 1).find(runAs)
-    withClue("no validator stays quiet in tranches 1 and 2 while another escalates in tranche 1: ") {
-      own shouldBe defined
+  test("a negative judgment makes a report ours to audit without announcing it; S(r) is signed once a later tranche is triggered, once") {
+    val later = new AtomicInteger()
+    val signer: (Array[Byte], Array[Byte], Array[Byte]) => Array[Byte] = (secret, input, aux) =>
+      if input.length == initialInput(new Array[Byte](32)).length then Array.emptyByteArray
+      else
+        later.incrementAndGet()
+        BandersnatchWrapper.thinVrfSign(secret, input, aux)
+    withAuditorKeys(Seq(devKeys(1)), signer, Some(_ => Some(true))) { f =>
+      val peer = f.connect(devKeys(2))
+      f.track()
+      (0 until 10).foreach(_ => f.settle())
+      later.get shouldBe 0
+      f.auditor.responsibilitiesOf(f.blockHash).getOrElse(1, Set.empty) shouldBe Set.empty
+      f.judge(3, valid = false)
+      eventually("our judgment") { f.drain(); f.auditor.judgesOf(f.report)._1 == Set(1) }
+      f.auditor.responsibilitiesOf(f.blockHash)(1) shouldBe Set(f.report)
+      eventually("our judgment to reach the peer")(peer.judgments.size == 1)
+      f.at(3)
+      (0 until 20).foreach(_ => f.settle())
+      later.get shouldBe 1
+      peer.announcements.size shouldBe 0
     }
   }
-
 
   private def withOwnJudgment(
       audits: AtomicInteger = new AtomicInteger(),
@@ -520,9 +492,9 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
     }
 
   private def checkOurs(f: Fixture, peer: Peer): Unit =
-    val (head, evidence) = peer.announcements.peek
-    head.toSeq shouldBe encodeHead(f.blockHash, 0, f.announcement(1, 0)).toSeq
-    BandersnatchVrf.thinVrfVerify(devKeys(1).bandersnatchPublic, initialInput(f.y), Array.emptyByteArray, evidence)
+    val Right(Seq(a)) = decodeAnnouncements(peer.announcements.peek): @unchecked
+    (a.header, a.validator, a.intent) shouldBe (f.blockHash, 1, Intent.Initial)
+    BandersnatchVrf.thinVrfVerify(devKeys(1).bandersnatchPublic, initialInput(f.y), Array.emptyByteArray, a.signature)
       .isDefined shouldBe true
     peer.judgments.peek.toSeq shouldBe AuditFlood.judgment(1, devKeys(1), f.report, valid = true).toSeq
 
@@ -614,8 +586,8 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
     }
   }
 
-  private def withOwnNegativeJudgment(included: Boolean = true, inlineForm: Boolean = false)(body: Fixture => Unit): Unit =
-    withAuditorKeys(Seq(devKeys(1)), BandersnatchWrapper.thinVrfSign, Some(_ => Some(false)), inlineGuarantee = inlineForm) { f =>
+  private def withOwnNegativeJudgment(included: Boolean = true)(body: Fixture => Unit): Unit =
+    withAuditorKeys(Seq(devKeys(1)), BandersnatchWrapper.thinVrfSign, Some(_ => Some(false))) { f =>
       if included then f.include()
       f.track()
       f.settle()
@@ -623,84 +595,113 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       body(f)
     }
 
-  test("our negative judgment is followed by the guarantee of the report it judges") {
+  test("our negative judgment carries the guarantee of the report it judges") {
     withOwnNegativeJudgment() { f =>
       val peer = f.connect(devKeys(2))
-      eventually("the judgment and the guarantee")(peer.judgments.size == 1 && peer.guarantees.size == 1)
-      peer.judgments.peek.toSeq shouldBe AuditFlood.judgment(1, devKeys(1), f.report, valid = false).toSeq
-      peer.guarantees.peek.toSeq shouldBe f.guaranteeMessage.toSeq
+      eventually("the judgment")(peer.judgments.size == 1)
+      peer.judgments.peek.toSeq shouldBe f.negative(1).toSeq
     }
   }
 
-  test("after a restart our negative judgment is still followed by the guarantee") {
+  test("after a restart our negative judgment still carries the guarantee") {
     withOwnNegativeJudgment() { f =>
       f.restart()
       f.track()
       f.settle()
       val peer = f.connect(devKeys(2))
-      eventually("the judgment and the guarantee after the restart")(peer.judgments.size >= 1 && peer.guarantees.size >= 1)
-      peer.judgments.peek.toSeq shouldBe AuditFlood.judgment(1, devKeys(1), f.report, valid = false).toSeq
-      peer.guarantees.peek.toSeq shouldBe f.guaranteeMessage.toSeq
+      eventually("the judgment after the restart")(peer.judgments.size >= 1)
+      peer.judgments.peek.toSeq shouldBe f.negative(1).toSeq
     }
   }
 
-  test("our negative judgment on a report whose guarantee we never saw is sent alone") {
+  test("our negative judgment on a report whose guarantee we never saw is recorded but not sent") {
     withOwnNegativeJudgment(included = false) { f =>
       val peer = f.connect(devKeys(2))
-      eventually("the judgment")(peer.judgments.size == 1)
+      eventually("our announcement")(peer.announcements.size == 1)
       (0 until 10).foreach(_ => f.settle())
-      peer.guarantees.size shouldBe 0
+      peer.judgments.size shouldBe 0
+      f.pools.judgmentsFor(f.report) shouldBe Map(1 -> false)
     }
   }
 
-  test("our positive judgment is sent alone, whether or not we know the report's guarantee") {
+  test("our positive judgment is the same 103 bytes whether or not we know the report's guarantee") {
     withOwnJudgment() { f =>
       f.include()
       val peer = f.connect(devKeys(2))
       eventually("the judgment")(peer.judgments.size == 1)
-      (0 until 10).foreach(_ => f.settle())
-      peer.guarantees.size shouldBe 0
+      peer.judgments.peek.length shouldBe 103
     }
   }
 
-  test("asked for the inline form, our negative judgment is one message with the guarantee inside") {
-    withOwnNegativeJudgment(inlineForm = true) { f =>
-      val peer = f.connect(devKeys(2))
-      eventually("the judgment")(peer.judgments.size == 1)
-      peer.judgments.peek.toSeq shouldBe f.inlineNegative(1).toSeq
-      (0 until 10).foreach(_ => f.settle())
-      peer.guarantees.size shouldBe 0
-    }
-  }
-
-  test("asked for the inline form, our positive judgment is the same message as before") {
-    withAuditorKeys(Seq(devKeys(1)), BandersnatchWrapper.thinVrfSign, Some(_ => Some(true)), inlineGuarantee = true) { f =>
-      f.include()
-      f.track()
-      f.settle()
-      val peer = f.connect(devKeys(2))
-      eventually("the judgment")(peer.judgments.size == 1)
-      peer.judgments.peek.toSeq shouldBe AuditFlood.judgment(1, devKeys(1), f.report, valid = true).toSeq
-    }
-  }
-
-  test("a peer's negative judgment followed by its guarantee message is taken") {
-    withAuditor { f =>
-      f.track()
-      f.publish(devKeys(3), AuditFlood.judgment(3, devKeys(3), f.report, valid = false), f.guaranteeMessage)
-      eventually("the negative judgment") { f.drain(); f.auditor.judgesOf(f.report) == (Set.empty, Set(3)) }
-    }
-  }
-
-  test("a peer's judgments in the inline form are all taken from one message") {
+  test("a peer's judgments are all taken from one message, each negative one with its guarantee") {
     withAuditor { f =>
       f.track()
       f.publish(
         devKeys(3),
-        AuditFlood.judgment(2, devKeys(2), f.report, valid = true) ++ f.inlineNegative(3) ++
+        AuditFlood.judgment(2, devKeys(2), f.report, valid = true) ++ f.negative(3) ++
           AuditFlood.judgment(4, devKeys(4), f.report, valid = true)
       )
       eventually("the three judgments") { f.drain(); f.auditor.judgesOf(f.report) == (Set(2, 4), Set(3)) }
+    }
+  }
+
+  test("a new negative judgment is forwarded to the auditors among our peers but its sender, only with a signed guarantee") {
+    withAuditorKeys(Seq(devKeys(1)), BandersnatchWrapper.thinVrfSign, Some(_ => Some(true))) { f =>
+      val (auditor, sender, outsider) = (f.connect(devKeys(2)), f.connect(devKeys(3)), f.connect(ValidatorKeySet.dev(9)))
+      f.track()
+      f.settle()
+      val forged = f.negative(5)
+      val genuine = f.negative(4, f.signedGuarantee(Seq(2, 5)))
+      f.publish(devKeys(3), forged)
+      eventually("the forged one") { f.drain(); f.auditor.judgesOf(f.report)._2 == Set(5) }
+      f.publish(devKeys(3), genuine)
+      eventually("the genuine one to be forwarded")(auditor.judgments.toArray.exists(_.asInstanceOf[Array[Byte]].sameElements(genuine)))
+      f.publish(devKeys(3), genuine)
+      eventually("the replay") { f.drain(); f.auditor.judgesOf(f.report)._2 == Set(4, 5) }
+      (0 until 10).foreach(_ => f.settle())
+      def count(peer: Peer, message: Array[Byte]) = peer.judgments.toArray.count(_.asInstanceOf[Array[Byte]].sameElements(message))
+      count(auditor, genuine) shouldBe 1
+      count(auditor, forged) shouldBe 0
+      count(sender, genuine) shouldBe 0
+      count(outsider, genuine) shouldBe 0
+    }
+  }
+
+  test("a negative judgment on a report no tracked block holds gets it audited and judged by us, once") {
+    val audits = new AtomicInteger()
+    val audit: WorkReport => Option[Boolean] = _ => { audits.incrementAndGet(); Some(false) }
+    withAuditorKeys(Seq(devKeys(1)), BandersnatchWrapper.thinVrfSign, Some(audit)) { f =>
+      val peer = f.connect(devKeys(2))
+      f.distribution.recordReport(f.workReport)
+      val guarantee = f.signedGuarantee(Seq(2, 5))
+      f.publish(devKeys(3), f.negative(4, guarantee))
+      eventually("our negative judgment") { f.pools.judgmentsFor(f.report).get(1).contains(false) }
+      val ours = encodeJudgments(Seq(f.judgment(1, valid = false, Some(guarantee))))
+      eventually("our negative judgment to reach the peer")(
+        peer.judgments.toArray.exists(_.asInstanceOf[Array[Byte]].sameElements(ours))
+      )
+      f.publish(devKeys(3), f.negative(5, guarantee))
+      (0 until 10).foreach(_ => f.settle())
+      audits.get shouldBe 1
+      f.auditor.judgesOf(f.report) shouldBe (Set.empty, Set.empty)
+    }
+  }
+
+  test("a finalized block we do not see audited is kept until we judge what we announced, then dropped") {
+    val release = new CountDownLatch(1)
+    val audit: WorkReport => Option[Boolean] = _ => { release.await(60, TimeUnit.SECONDS); Some(true) }
+    withAuditorKeys(Seq(devKeys(1)), BandersnatchWrapper.thinVrfSign, Some(audit)) { f =>
+      val peer = f.connect(devKeys(2))
+      f.track()
+      eventually("our announcement")(peer.announcements.size == 1)
+      f.chain.finalizedSlot = Some(f.block.header.slot.toLong)
+      f.at(GiveUpSeconds + 10)
+      (0 until 5).foreach(_ => f.settle())
+      f.auditor.trackedSelection(f.blockHash) shouldBe defined
+      release.countDown()
+      eventually("our judgment")(peer.judgments.size == 1)
+      checkOurs(f, peer)
+      eventually("the block to be dropped") { f.settle(); f.auditor.trackedSelection(f.blockHash).isEmpty }
     }
   }
 

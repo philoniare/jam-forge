@@ -16,7 +16,6 @@ import spire.math.UShort
 /** The auditor path over the network: once a report becomes available, both nodes draw it in
   * tranche 0 (two cores, so every report), reconstruct the audit bundle from DA custody, re-execute is-authorized +
   * refine in the PVM, and exchange CE 144 announcements and CE 145 positive judgments, after which the block reads as
-  * audited. A tampered report fails the re-execution comparison.
   */
 class DevnetAuditorSpec extends AnyFunSuite with Matchers with NodeFixture:
 
@@ -46,7 +45,6 @@ class DevnetAuditorSpec extends AnyFunSuite with Matchers with NodeFixture:
     var nodeA: JamNode = null
     var nodeB: JamNode = null
     try
-      // CE 144 names the announcer by its connection key, so each node uses its auditing validator's Ed25519 key.
       nodeA = new JamNode(spec, NodeConfig(dirA, slotTicking = false, ed25519Seed = Some(devKeys(0).ed25519Secret)))
         .start()
       nodeB = new JamNode(spec, NodeConfig(dirB, slotTicking = false, ed25519Seed = Some(devKeys(1).ed25519Secret)))
@@ -162,7 +160,7 @@ class DevnetAuditorSpec extends AnyFunSuite with Matchers with NodeFixture:
         Array.fill[Byte](report.packageSpec.length.toLong.toInt)(7)
       )
       // A judgment that outruns the block making its report available is kept for that block.
-      auditorA.receiveJudgment(AuditFlood.judgment(3, devKeys(3), reportHash, valid = true))
+      auditorA.receiveJudgments(AuditFlood.judgment(3, devKeys(3), reportHash, valid = true))
 
       val assuranceDeadline = System.currentTimeMillis() + 30000
       while nodeA.pools.assuranceCount < 5 && System.currentTimeMillis() < assuranceDeadline do Thread.sleep(50)
@@ -207,85 +205,72 @@ class DevnetAuditorSpec extends AnyFunSuite with Matchers with NodeFixture:
       auditorA.judgesOf(reportHash)._1 should contain allOf (0, 1, 3)
       auditorA.bufferSizes._1 shouldBe 1 // judgments are recorded for the one report being audited
 
-      // Validator 2 announces the report in tranche 0 but never judges it: a no-show, so A no longer counts the
-      // block as audited (A_0 = {0, 1, 2} is not within J⊤ = {0, 1}).
+      val header = nodeA.chain.header(available.hash).getOrElse(fail("no header"))
+      val y = io.forge.jam.crypto.BandersnatchVrf.getVrfOutput(header.entropySource.toArray).get
+      def vrf(v: Int, input: Array[Byte]) = io.forge.jam.vrfs.BandersnatchWrapper
+        .thinVrfSign(devKeys(v).bandersnatchSecret, input, Array.emptyByteArray)
+      import AuditSelection.{Announcement, Intent}
+      def initial(v: Int) = Announcement(available.hash, v, Intent.Initial, vrf(v, AuditSelection.initialInput(y)))
+      val reportCore = report.coreIndex.toInt
       val dirC = tempDir("jam-audit-c")
-      val nodeC =
-        new JamNode(spec, NodeConfig(dirC, slotTicking = false, ed25519Seed = Some(devKeys(2).ed25519Secret))).start()
+      val nodeC = new JamNode(spec, NodeConfig(dirC, slotTicking = false)).start()
       try
         val connCtoA = nodeC.connectPeer(new java.net.InetSocketAddress("127.0.0.1", nodeA.listenPort))
-        val header = nodeA.chain.header(available.hash).getOrElse(fail("no header"))
-        val y = io.forge.jam.crypto.BandersnatchVrf.getVrfOutput(header.entropySource.toArray).get
-        val items = Seq(report.coreIndex.toInt -> reportHash)
-        val s0 = io.forge.jam.vrfs.BandersnatchWrapper
-          .thinVrfSign(devKeys(2).bandersnatchSecret, AuditSelection.initialInput(y), Array.emptyByteArray)
-        val sig = io.forge.jam.crypto.Ed25519ZebraWrapper
-          .sign(devKeys(2).ed25519Secret, AuditSelection.announcementMessage(0, items, available.hash))
         val stream = connCtoA.openStream(StreamKind.AuditAnnouncement).get(10, TimeUnit.SECONDS)
-        stream.send(AuditSelection.encodeHead(available.hash, 0, AuditSelection.Announcement(items, sig)))
-        stream.send(AuditSelection.encodeFirstEvidence(s0))
+        stream.send(AuditSelection.encodeAnnouncements(Seq(initial(2))))
         stream.finish()
         while auditorA.announcementsFor(reportHash) < 3 && System.currentTimeMillis() < deadline + 15000 do
           Thread.sleep(100)
         auditorA.announcementsFor(reportHash) shouldBe 3
-        auditorA.isAudited(available.hash) shouldBe false
+        auditorA.isAudited(available.hash) shouldBe true
         auditorA.auditedStateConsistent shouldBe true
-
-        // Later tranches. Validators 4 and 5 announce in tranche 0 as well, so three validators (2, 4, 5) have
-        // announced and not judged. Validator 3 joins tranche 1 for them: with three no-shows of six validators
-        // every VRF output escalates (eq:latertranches), so the announcement stands or falls with its evidence.
-        import AuditSelection.{Announcement, NoShow}
-        def vrf(v: Int, input: Array[Byte]) = io.forge.jam.vrfs.BandersnatchWrapper
-          .thinVrfSign(devKeys(v).bandersnatchSecret, input, Array.emptyByteArray)
-        def announcement(v: Int, tranche: Int) = Announcement(
-          items,
-          io.forge.jam.crypto.Ed25519ZebraWrapper
-            .sign(devKeys(v).ed25519Secret, AuditSelection.announcementMessage(tranche, items, available.hash))
-        )
-        for v <- Seq(4, 5) do
-          auditorA.receiveAnnouncement(
-            devKeys(v).ed25519Public,
-            AuditSelection.encodeHead(available.hash, 0, announcement(v, 0)),
-            AuditSelection.encodeFirstEvidence(vrf(v, AuditSelection.initialInput(y)))
-          )
-        while auditorA.announcersOf(reportHash, 0) != Set(0, 1, 2, 4, 5) && System.currentTimeMillis() < deadline + 15000 do
-          Thread.sleep(50)
-        auditorA.announcersOf(reportHash, 0) shouldBe Set(0, 1, 2, 4, 5)
-
-        val later = AuditSelection.encodeHead(available.hash, 1, announcement(3, 1))
-        val s1 = vrf(3, AuditSelection.laterInput(y, reportHash, 1))
-        def laterWith(noShows: Seq[NoShow]): Unit =
-          auditorA.receiveAnnouncement(
-            devKeys(3).ed25519Public,
-            later,
-            AuditSelection.encodeLaterEvidence(Seq(s1 -> noShows))
-          )
-        // No-shows that are only named: an unsigned announcement, and tranche-1 announcements where tranche-0 ones
-        // are needed. (Only three announcements of a validator for a block and tranche are verified, so these two
-        // leave room for the genuine one below.)
-        laterWith(Seq(2, 4, 5).map(NoShow(_, Announcement(items, new Array[Byte](64)))))
-        laterWith(Seq(2, 4, 5).map(v => NoShow(v, announcement(v, 1))))
-        auditorA.judgesOf(reportHash) // the auditor's thread has handled all three
-        auditorA.announcersOf(reportHash, 1) shouldBe Set.empty
-        // Each no-show with that validator's own tranche-0 announcement.
-        laterWith(Seq(2, 4, 5).map(v => NoShow(v, announcement(v, 0))))
-        while auditorA.announcersOf(reportHash, 1).isEmpty && System.currentTimeMillis() < deadline + 15000 do
-          Thread.sleep(50)
-        auditorA.announcersOf(reportHash, 1) shouldBe Set(3)
       finally
         nodeC.shutdown()
         cleanup(dirC)
 
+      auditorA.receiveAnnouncements(devKeys(4).ed25519Public, AuditSelection.encodeAnnouncements(Seq(initial(4), initial(5))))
+      while auditorA.announcersOf(reportHash, 0) != Set(0, 1, 2, 4, 5) && System.currentTimeMillis() < deadline + 15000 do
+        Thread.sleep(50)
+      auditorA.announcersOf(reportHash, 0) shouldBe Set(0, 1, 2, 4, 5)
+      def later(v: Int, signer: Int = -1) =
+        val s = vrf(if signer < 0 then v else signer, AuditSelection.reportInput(y, reportHash))
+        Announcement(available.hash, v, Intent.Later(reportCore), s)
+      val s3 = later(3).signature
+      val tranche3 = AuditSelection.laterTranche(io.forge.jam.crypto.BandersnatchVrf.getVrfOutput(s3).get, devKeys.size)
+      val tranche2 =
+        AuditSelection.laterTranche(io.forge.jam.crypto.BandersnatchVrf.getVrfOutput(later(2).signature).get, devKeys.size)
+      auditorA.receiveAnnouncements(devKeys(3).ed25519Public, AuditSelection.encodeAnnouncements(Seq(later(3, signer = 4))))
+      auditorA.receiveAnnouncements(devKeys(2).ed25519Public, AuditSelection.encodeAnnouncements(Seq(later(2))))
+      auditorA.judgesOf(reportHash)
+      auditorA.announcersOf(reportHash, tranche3) shouldBe Set.empty
+      auditorA.announcersOf(reportHash, tranche2) should not contain 2
+      auditorA.receiveAnnouncements(devKeys(3).ed25519Public, AuditSelection.encodeAnnouncements(Seq(later(3))))
+      while auditorA.announcersOf(reportHash, tranche3).isEmpty && System.currentTimeMillis() < deadline + 15000 do
+        Thread.sleep(50)
+      auditorA.announcersOf(reportHash, tranche3) shouldBe Set(3)
+      auditorA.auditedStateConsistent shouldBe true
+
       // No adverse judgments for a valid report.
       nodeA.pools.negativeJudgmentCount shouldBe 0
+      nodeB.pools.negativeJudgmentCount shouldBe 0
 
       // Validators 2 and 4 judge the report valid and 5 invalid: five of six valid, so A authors a good verdict with
-      // validator 5 as a fault, and both nodes import it.
-      auditorA.receiveJudgment(AuditFlood.judgment(2, devKeys(2), reportHash, valid = true))
-      auditorA.receiveJudgment(AuditFlood.judgment(4, devKeys(4), reportHash, valid = true))
-      auditorA.receiveJudgment(AuditFlood.judgment(5, devKeys(5), reportHash, valid = false))
+      auditorA.receiveJudgments(AuditFlood.judgment(2, devKeys(2), reportHash, valid = true))
+      auditorA.receiveJudgments(AuditFlood.judgment(4, devKeys(4), reportHash, valid = true))
+      val g = block.extrinsic.guarantees.head
+      val guarantee = AuditSelection.Guarantee(g.slot.toLong, g.signatures.map(s => (s.validatorIndex.toInt, s.signature.bytes)))
+      val invalid = io.forge.jam.crypto.Ed25519ZebraWrapper
+        .sign(devKeys(5).ed25519Secret, io.forge.jam.core.constants.JAM_INVALID_BYTES ++ reportHash.bytes)
+      auditorA.receiveJudgments(
+        AuditSelection.encodeJudgments(Seq(AuditSelection.Judgment(0L, 5, Some(guarantee), reportHash, invalid)))
+      )
       val judgedDeadline = System.currentTimeMillis() + 10000
-      while nodeA.pools.negativeJudgmentCount < 1 && System.currentTimeMillis() < judgedDeadline do Thread.sleep(20)
+      while (nodeA.pools.negativeJudgmentCount < 1 || nodeB.pools.negativeJudgmentCount < 1) &&
+        System.currentTimeMillis() < judgedDeadline
+      do Thread.sleep(20)
+      nodeA.pools.negativeJudgmentCount shouldBe 1
+      nodeB.pools.negativeJudgmentCount shouldBe 1
+      auditorA.isAudited(available.hash) shouldBe true
       val disputeBlock = nodeA.authorSlot(5).getOrElse(fail("slot 5 not authored"))
       val b5 = nodeA.chain.block(disputeBlock.hash).getOrElse(fail("no block"))
       b5.extrinsic.disputes.verdicts.map(_.target) shouldBe List(reportHash)

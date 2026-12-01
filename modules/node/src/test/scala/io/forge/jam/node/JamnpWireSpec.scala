@@ -93,7 +93,7 @@ class JamnpWireSpec extends AnyFunSuite with Matchers:
     GuarantorService.decodeSharingHeader(bytes.dropRight(1)).isLeft shouldBe true
   }
 
-  private val polkajamGuarantee: Array[Byte] =
+  private val referenceGuarantee: Array[Byte] =
     ("93169700" + "02" +
       "0400" + "a56194a05ea8cca86665a40f2932d70e06dfb281d60e61737371df5c81fbaa05" +
       "d30c6c4bc971c8d590b1ff7cd443d67355d425e81f37736632b3ef6ecd292a06" +
@@ -103,103 +103,65 @@ class JamnpWireSpec extends AnyFunSuite with Matchers:
       .map(Integer.parseInt(_, 16).toByte)
       .toArray
 
-  test("JAMNP-S: CE 145 guarantee is slot ++ len ++ [validator index ++ signature], as polkajam sends it") {
-    polkajamGuarantee.length shouldBe 137
-    val (slot, signed) = JudgmentWire.decodeGuarantee(polkajamGuarantee).get
-    slot shouldBe 9901715L
-    signed.map(_._1) shouldBe List(4, 5)
-    signed.map(_._2.toSeq) shouldBe List(polkajamGuarantee.slice(7, 71).toSeq, polkajamGuarantee.slice(73, 137).toSeq)
-    JudgmentWire.encodeGuarantee(slot, signed).map(_.toSeq) shouldBe Some(polkajamGuarantee.toSeq)
+  test("JAMNP-S: CE 145 guarantee is slot ++ len ++ [validator index ++ signature]") {
+    referenceGuarantee.length shouldBe 137
+    val g = AuditSelection.Guarantee.decode(referenceGuarantee).get
+    g.slot shouldBe 9901715L
+    g.signatures.map(_._1) shouldBe List(4, 5)
+    g.signatures.map(_._2.toSeq) shouldBe List(referenceGuarantee.slice(7, 71).toSeq, referenceGuarantee.slice(73, 137).toSeq)
+    g.encode.toSeq shouldBe referenceGuarantee.toSeq
   }
 
   test("JAMNP-S: a CE 145 guarantee carries two or three signatures and nothing else") {
     val sig = Array.fill[Byte](64)(7)
-    def signers(n: Int) = (0 until n).toList.map(_ -> sig)
     def wire(count: Int, entries: Int) =
       Array[Byte](5, 0, 0, 0, count.toByte) ++ (0 until entries).flatMap(i => Array[Byte](i.toByte, 0) ++ sig)
-    JudgmentWire.encodeGuarantee(5L, signers(1)) shouldBe None
-    JudgmentWire.encodeGuarantee(5L, signers(4)) shouldBe None
-    val three = JudgmentWire.encodeGuarantee(5L, signers(3)).get
+    val three = AuditSelection.Guarantee(5L, (0 until 3).map(_ -> sig)).encode
     three.toSeq shouldBe wire(3, 3).toSeq
-    JudgmentWire.decodeGuarantee(three).map((slot, signed) => (slot, signed.map(_._1))) shouldBe Some((5L, List(0, 1, 2)))
-    JudgmentWire.decodeGuarantee(three :+ 0.toByte) shouldBe None
-    JudgmentWire.decodeGuarantee(three.dropRight(1)) shouldBe None
-    JudgmentWire.decodeGuarantee(wire(2, 3)) shouldBe None
-    JudgmentWire.decodeGuarantee(wire(1, 1)) shouldBe None
-    JudgmentWire.decodeGuarantee(wire(4, 4)) shouldBe None
-    JudgmentWire.decodeGuarantee(Array.emptyByteArray) shouldBe None
-    JudgmentWire.decodeGuarantee(JudgmentWire.encodeGuarantee(0xfffffff0L, signers(2)).get).map(_._1) shouldBe Some(0xfffffff0L)
-  }
-
-  test("JAMNP-S: on a CE 145 stream a guarantee follows a negative judgment and nothing else") {
-    import JudgmentWire.Part.*
-    def judgment(valid: Boolean) = new Array[Byte](JudgmentWire.JudgmentLength).updated(6, (if valid then 1 else 0).toByte)
-    val guarantee = polkajamGuarantee
-    def parts(messages: Array[Byte]*) =
-      val stream = new JudgmentWire.Stream
-      messages.toList.map(stream.next)
-    parts(judgment(valid = false), guarantee) shouldBe List(Judgment, Guarantee)
-    parts(judgment(valid = false)) shouldBe List(Judgment)
-    parts(judgment(valid = true)) shouldBe List(Judgment)
-    parts(judgment(valid = true), guarantee) shouldBe List(Judgment, Malformed)
-    parts(judgment(valid = false), guarantee, guarantee) shouldBe List(Judgment, Guarantee, Malformed)
-    parts(judgment(valid = false), guarantee.dropRight(1)) shouldBe List(Judgment, Malformed)
-    parts(guarantee) shouldBe List(Malformed)
-    parts(judgment(valid = false), judgment(valid = true), judgment(valid = false), guarantee) shouldBe
-      List(Judgment, Judgment, Judgment, Guarantee)
+    AuditSelection.Guarantee.decode(three).map(g => (g.slot, g.signatures.map(_._1))) shouldBe Some((5L, List(0, 1, 2)))
+    AuditSelection.Guarantee.decode(three :+ 0.toByte) shouldBe None
+    AuditSelection.Guarantee.decode(three.dropRight(1)) shouldBe None
+    AuditSelection.Guarantee.decode(wire(2, 3)) shouldBe None
+    AuditSelection.Guarantee.decode(wire(1, 1)) shouldBe None
+    AuditSelection.Guarantee.decode(wire(4, 4)) shouldBe None
+    AuditSelection.Guarantee.decode(Array.emptyByteArray) shouldBe None
+    AuditSelection.Guarantee.decode(AuditSelection.Guarantee(0xfffffff0L, (0 until 2).map(_ -> sig)).encode).map(_.slot) shouldBe
+      Some(0xfffffff0L)
   }
 
   private def judgmentOf(v: Int, valid: Boolean): Array[Byte] =
     Array[Byte](9, 0, 0, 0, v.toByte, 0, (if valid then 1 else 0).toByte) ++ Array.fill[Byte](32)(0x11) ++ Array.fill[Byte](64)(v.toByte)
 
-  test("JAMNP-S: CE 145 inline form puts the guarantee of a negative judgment after its validity byte") {
-    val negative = judgmentOf(3, valid = false)
-    val positive = judgmentOf(2, valid = true)
-    val inlined = JudgmentWire.encodeInline(negative, Some(polkajamGuarantee)).get
-    inlined.length shouldBe 103 + 137
-    inlined.toSeq shouldBe (negative.take(7) ++ polkajamGuarantee ++ negative.drop(7)).toSeq
-    JudgmentWire.encodeInline(positive, None).map(_.toSeq) shouldBe Some(positive.toSeq)
-    JudgmentWire.encodeInline(positive, Some(polkajamGuarantee)).map(_.toSeq) shouldBe Some(positive.toSeq)
-    JudgmentWire.encodeInline(negative, None) shouldBe None
-    JudgmentWire.encodeInline(negative, Some(polkajamGuarantee.dropRight(1))) shouldBe None
+  test("JAMNP-S: CE 145 puts the guarantee of a negative judgment after its validity byte; a positive one is unchanged") {
+    val guarantee = AuditSelection.Guarantee.decode(referenceGuarantee).get
+    val negative = AuditSelection.Judgment(9, 3, Some(guarantee), Hash(Array.fill[Byte](32)(0x11)), Array.fill[Byte](64)(3))
+    val inlined = judgmentOf(3, valid = false)
+    negative.encode.length shouldBe 103 + 137
+    negative.encode.toSeq shouldBe (inlined.take(7) ++ referenceGuarantee ++ inlined.drop(7)).toSeq
+    val positive = AuditSelection.Judgment.positive(9, 2, Hash(Array.fill[Byte](32)(0x11)), Array.fill[Byte](64)(2))
+    positive.encode.toSeq shouldBe judgmentOf(2, valid = true).toSeq
   }
 
-  test("JAMNP-S: a CE 145 inline message is any number of judgments, each negative one with its guarantee") {
-    val negative = judgmentOf(3, valid = false)
+  test("JAMNP-S: a CE 145 message is any number of judgments, each negative one with its guarantee") {
     val positive = judgmentOf(2, valid = true)
     val other = judgmentOf(5, valid = true)
-    val inlined = JudgmentWire.encodeInline(negative, Some(polkajamGuarantee)).get
+    val bare = judgmentOf(3, valid = false)
+    val negative = bare.take(7) ++ referenceGuarantee ++ bare.drop(7)
     def decoded(message: Array[Byte]) =
-      JudgmentWire.decodeBatch(message).map(_.map((judgment, guarantee) => (judgment.toSeq, guarantee.map(_.toSeq))))
-    decoded(positive ++ inlined ++ other) shouldBe Some(
-      List((positive.toSeq, None), (negative.toSeq, Some(polkajamGuarantee.toSeq)), (other.toSeq, None))
+      AuditSelection.decodeJudgments(message).toOption.map(_.map(j => (j.validator, j.valid, j.guarantee.map(_.encode.toSeq))))
+    decoded(positive ++ negative ++ other) shouldBe Some(
+      List((2, true, None), (3, false, Some(referenceGuarantee.toSeq)), (5, true, None))
     )
-    decoded(inlined) shouldBe Some(List((negative.toSeq, Some(polkajamGuarantee.toSeq))))
-    decoded(positive) shouldBe Some(List((positive.toSeq, None)))
+    AuditSelection.decodeJudgments(positive ++ negative ++ other).map(_.map(_.encode.toSeq)) shouldBe
+      Right(List(positive.toSeq, negative.toSeq, other.toSeq))
+    decoded(negative) shouldBe Some(List((3, false, Some(referenceGuarantee.toSeq))))
+    decoded(positive) shouldBe Some(List((2, true, None)))
     decoded(Array.emptyByteArray) shouldBe None
-    decoded(positive ++ inlined.dropRight(1)) shouldBe None
-    decoded(inlined :+ 0.toByte) shouldBe None
-    decoded(negative) shouldBe None
-    decoded(inlined.updated(7 + 4, 1.toByte)) shouldBe None
+    decoded(positive ++ negative.dropRight(1)) shouldBe None
+    decoded(negative :+ 0.toByte) shouldBe None
+    decoded(bare) shouldBe None
+    decoded(negative.updated(7 + 4, 1.toByte)) shouldBe None
     decoded(positive.updated(6, 2.toByte)) shouldBe None
-  }
-
-  test("JAMNP-S: on a CE 145 stream both forms are told apart") {
-    import JudgmentWire.Part.*
-    val negative = judgmentOf(3, valid = false)
-    val positive = judgmentOf(2, valid = true)
-    val inlined = JudgmentWire.encodeInline(negative, Some(polkajamGuarantee)).get
-    def parts(messages: Array[Byte]*) =
-      val stream = new JudgmentWire.Stream
-      messages.toList.map(stream.next)
-    parts(inlined) shouldBe List(Batch)
-    parts(positive ++ inlined ++ positive) shouldBe List(Batch)
-    parts(positive ++ positive) shouldBe List(Batch)
-    parts(positive) shouldBe List(Judgment)
-    parts(negative, polkajamGuarantee) shouldBe List(Judgment, Guarantee)
-    parts(negative, inlined) shouldBe List(Judgment, Batch)
-    parts(inlined, polkajamGuarantee) shouldBe List(Batch, Malformed)
-    parts(inlined.dropRight(1)) shouldBe List(Malformed)
   }
 
   test("JAMNP-S: CE 141 assurance is anchor ++ bitfield ++ signature, without a validator index") {

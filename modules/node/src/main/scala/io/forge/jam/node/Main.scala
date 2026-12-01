@@ -188,7 +188,6 @@ object Main extends LazyLogging:
       dummyFinality = finality == Finality.Dummy,
       pruneFinalizedHistory = flags.contains("--prune-history"),
       tamperReports = flags.contains("--fault-tamper-reports"),
-      inlineJudgmentGuarantee = flags.contains("--inline-judgment-guarantee"),
       finalityPeers = opts.get("finality-peers").map(_.toInt),
       telemetry = opts.get("telemetry").map(parseHostPort(_).fold(fail, a => new InetSocketAddress(a.getHostString, a.getPort))),
       submitPort = opts.get("submit-port").map(_.toInt),
@@ -427,7 +426,7 @@ object Main extends LazyLogging:
     repeated = longs("key-seed-file", "bootnode", "rpc-allow-origin"),
     flags = HelpFlags ++ Map("-t" -> "--temp") ++ List(
       "--temp", "--rpc", "--no-rpc",
-      "--prune-history", "--announced-finality", "--beefy", "--reuse-port", "--inline-judgment-guarantee",
+      "--prune-history", "--announced-finality", "--beefy", "--reuse-port",
       "--fault-tamper-reports"
     ).map(f => f -> f),
     maxArguments = 0
@@ -644,7 +643,6 @@ object Main extends LazyLogging:
       |      --submit-port <PORT>           Loopback preimage endpoint (POST /preimage/<service-id>)
       |      --reuse-port                   SO_REUSEPORT on the listening socket
       |      --era-start <UNIX_SECONDS>     Start of the JAM common era, for devnets whose genesis starts now
-      |      --inline-judgment-guarantee    CE 145 with the guarantee inside the judgment (JAMNP's newer form)
       |      --fault-tamper-reports         Testing only: guarantee wrong reports, to exercise disputes""".stripMargin
 
   private[node] val CommandUsage: Map[String, String] = Map(

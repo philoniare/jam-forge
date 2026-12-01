@@ -20,7 +20,7 @@ import scala.jdk.CollectionConverters.*
   *   - CE 141 assurance distribution (assurer → authors)
   *   - CE 142/143 preimage announcement/request live in [[PreimageService]]
   *
-  * CE 135 carries the graypaper guarantee encoding; CE 141 carries
+  * CE 135 carries the guarantee encoding; CE 141 carries
   * `Anchor ++ Bitfield ++ Signature`, the assurance without its validator
   * index (JAMNP-S CE 141), which the receiver recovers from the signer.
   *
@@ -205,6 +205,14 @@ final class DistributionService(
     knownReports.put(report.hash, report)
 
   def knownReport(hash: Hash): Option[WorkReport] = Option(knownReports.get(hash))
+
+  def requestReport(conn: PeerConnection, reportHash: Hash, timeoutMillis: Long = 10000): Option[WorkReport] =
+    StreamRequest
+      .collect(conn, StreamKind.WorkReportRequest, reportHash.bytes.toArray, timeoutMillis)
+      .flatMap(_.headOption)
+      .flatMap(decodeItem[WorkReport](_).toOption)
+      .filter(_.hash == reportHash)
+      .map { r => recordReport(r); r }
 
   /** CE 136: Work-Report Hash (32) -> Work-Report; reset when unknown. */
   def reportRequestHandler: PeerStreamHandler = new PeerStreamHandler:

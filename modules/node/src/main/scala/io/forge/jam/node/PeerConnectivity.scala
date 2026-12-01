@@ -48,6 +48,8 @@ private[node] final class PeerConnectivity(
   )
   @volatile private var connectivity: Option[ValidatorView] = None
 
+  def gridNeighbours: Option[Set[JamBytes]] = connectivity.map(_.neighbours)
+
   /** A validator this node must stay connected to, dialed from its metadata
     * endpoint.
     */

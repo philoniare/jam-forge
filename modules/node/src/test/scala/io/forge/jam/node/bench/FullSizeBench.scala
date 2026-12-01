@@ -112,17 +112,16 @@ object FullSizeBench:
       val s0 = BandersnatchWrapper.thinVrfSign(k.bandersnatchSecret, initialInput(vrfOutput), Array.emptyByteArray)
       val y = BandersnatchVrf.getVrfOutput(s0).getOrElse(throw new IllegalStateException("no VRF output"))
       val items = initialCores(reports, y).sorted.flatMap(c => reports(c).map(c -> _))
-      val signature = Ed25519ZebraWrapper.sign(k.ed25519Secret, announcementMessage(0, items, hash))
-      val head = encodeHead(hash, 0, Announcement(items, signature))
+      val message = encodeAnnouncements(Seq(Announcement(hash, v, Intent.Initial, s0)))
       val judgments = items.map { (_, report) =>
-        LittleEndian.encode(epoch, 4) ++ LittleEndian.encode(v.toLong, 2) ++ Array[Byte](1) ++ report.bytes.toArray ++
-          Ed25519ZebraWrapper.sign(k.ed25519Secret, constants.JAM_VALID_BYTES ++ report.bytes.toArray)
+        val signature = Ed25519ZebraWrapper.sign(k.ed25519Secret, constants.JAM_VALID_BYTES ++ report.bytes.toArray)
+        encodeJudgments(Seq(Judgment.positive(epoch, v, report, signature)))
       }
-      (head, encodeFirstEvidence(s0), items.map(_._2), judgments)
+      (message, items.map(_._2), judgments)
     }
     result("audit_messages_built", (System.nanoTime() - tBuild) / 1e6, "ms")
-    val pairs = messages.map(_._3.size).sum
-    println(s"${messages.count(_._3.nonEmpty)} announcements naming $pairs (validator, report) pairs; $pairs judgments")
+    val pairs = messages.map(_._2.size).sum
+    println(s"${messages.count(_._2.nonEmpty)} announcements naming $pairs (validator, report) pairs; $pairs judgments")
 
     val nodeKey = node.identity.publicKeyBytes
     val serve: Byte => Option[PeerStreamHandler] =
@@ -136,11 +135,10 @@ object FullSizeBench:
     val cpu0 = processCpuMillis
     val t0 = System.nanoTime()
     messages.indices.foreach { v =>
-      val (head, evidence, items, _) = messages(v)
+      val (message, items, _) = messages(v)
       if items.nonEmpty then
         val stream = connections(v).openStream(StreamKind.AuditAnnouncement).get()
-        stream.send(head)
-        stream.send(evidence)
+        stream.send(message)
         stream.finish()
       if v % 128 == 127 then await("room in the auditor's queue", 120)(auditor.queuedMessages < 1024)
     }
@@ -150,16 +148,16 @@ object FullSizeBench:
     val auditCpu1 = cpuMillis("jam-audit")
     val cpu1 = processCpuMillis
     result("audit_announcements_process_cpu", cpu1 - cpu0, "ms")
-    val announcements = messages.count(_._3.nonEmpty)
+    val announcements = messages.count(_._2.nonEmpty)
     result("audit_announcements", announcements.toDouble, "messages")
     result("audit_announcements_wall", (t1 - t0) / 1e6, "ms")
     result("audit_announcement_audit_thread_cpu", (auditCpu1 - auditCpu0) * 1000 / announcements, "us/message")
     if auditor.isAudited(hash) then throw new IllegalStateException("audited before any judgment")
 
     var sent = 0
-    messages.foreach { (_, _, _, judgments) =>
+    messages.foreach { (_, _, judgments) =>
       judgments.foreach { j =>
-        auditor.receiveJudgment(j)
+        auditor.receiveJudgments(j)
         sent += 1
         if sent % 512 == 0 then await("room in the auditor's queue", 120)(auditor.queuedMessages < 1024)
       }
