@@ -23,7 +23,11 @@ class SyncLoopbackSpec extends AnyFunSuite with Matchers with NodeFixture:
     ).get
 
   /** Node A with `blocks` blocks and node B at genesis, B having dialed A. */
-  private def withNodes(blocks: Int)(body: (JamNode, JamNode, Loopback.Connection, Loopback.Connection) => Unit): Unit =
+  private def withNodes(
+      blocks: Int,
+      timings: NodeTimings = NodeTimings(),
+      served: (JamNode, Byte => Option[PeerStreamHandler]) => Byte => Option[PeerStreamHandler] = (_, h) => h
+  )(body: (JamNode, JamNode, Loopback.Connection, Loopback.Connection) => Unit): Unit =
     val genesis = loadGenesis().getOrElse(cancel("dev genesis (jamtestvectors/traces/fuzzy/genesis.json) not available"))
     val spec = ChainSpec(
       id = "sync-loopback",
@@ -34,13 +38,13 @@ class SyncLoopbackSpec extends AnyFunSuite with Matchers with NodeFixture:
       bootnodes = Nil
     )
     val dirs = List(tempDir("jam-sync-loop-a"), tempDir("jam-sync-loop-b"))
-    val nodes = dirs.map(d => new JamNode(spec, NodeConfig(dataDir = d, slotTicking = false)))
+    val nodes = dirs.map(d => new JamNode(spec, NodeConfig(dataDir = d, slotTicking = false, timings = timings)))
     try
       nodes.foreach(_.chain.initializeOrRestore(spec))
       val List(a, b) = nodes
       author(a, 1 to blocks)
       val (bToA, aToB) =
-        Loopback.pair(b.identity.publicKeyBytes, a.identity.publicKeyBytes, handlers(b), handlers(a))
+        Loopback.pair(b.identity.publicKeyBytes, a.identity.publicKeyBytes, handlers(b), served(a, handlers(a)))
       body(a, b, bToA, aToB)
     finally
       nodes.foreach { n =>
@@ -113,6 +117,25 @@ class SyncLoopbackSpec extends AnyFunSuite with Matchers with NodeFixture:
       b.chain.best.stateRoot shouldBe a.chain.best.stateRoot
       b.sync.stats.blocks shouldBe 200L
       eventually("A to hear of B's head")(a.sync.peerBestSlots.contains(200L))
+    }
+  }
+
+  test("a catch-up whose request goes unanswered is tried again, though the peer announces nothing new") {
+    val asked = new java.util.concurrent.atomic.AtomicInteger()
+    def dropSecond(a: JamNode, h: Byte => Option[PeerStreamHandler]): Byte => Option[PeerStreamHandler] =
+      kind =>
+        if kind != StreamKind.BlockRequest then h(kind)
+        else
+          Some { (conn, stream) =>
+            if asked.incrementAndGet() == 2 then stream.onMessage(_ => ())
+            else a.sync.blockRequestHandler.onStream(conn, stream)
+          }
+    val timings = NodeTimings(maxBlocksPerRequest = 4, blockRequestTimeoutMillis = 300)
+    withNodes(blocks = 12, timings, dropSecond) { (a, b, bToA, _) =>
+      b.sync.openAnnouncementStream(bToA)
+      eventually("B reaches A's head")(b.chain.best.hash == a.chain.best.hash)
+      b.chain.best.stateRoot shouldBe a.chain.best.stateRoot
+      asked.get should be > 2
     }
   }
 

@@ -64,7 +64,9 @@ object StreamRequest extends LazyLogging:
         if openTimeoutMs <= 0 then Left(Failure.NotOpened("no time left"))
         else Right(conn.openStream(kind).get(openTimeoutMs, TimeUnit.MILLISECONDS))
       catch case e: Exception => Left(Failure.NotOpened(describe(e)))
+    var streamId = -1L
     opened.flatMap { stream =>
+      streamId = stream.id
       val result = answer(stream, request, responseTimeoutMs, until, maxMessages, excessFails, maxBytes, onSent)
       if !result.exists(_.nonEmpty) || (until == Until.MaxMessages && stream.isOpen) then
         try stream.reset()
@@ -72,7 +74,8 @@ object StreamRequest extends LazyLogging:
       result
     } match
       case l @ Left(failure) =>
-        logger.debug(s"request on ${StreamKind.name(kind)} failed: ${failure.message}")
+        val on = if streamId >= 0 then s" stream $streamId" else ""
+        logger.debug(s"request on ${StreamKind.name(kind)}$on failed: ${failure.message}")
         l
       case r => r
 

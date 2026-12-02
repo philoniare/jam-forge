@@ -192,7 +192,8 @@ final class SyncService(
     scores: PeerScores = new PeerScores(),
     telemetry: Option[Telemetry] = None,
     /** Blocks asked for in one CE 128 request. */
-    maxBlocksPerRequest: Int = SyncService.MaxBlocksPerRequest
+    maxBlocksPerRequest: Int = SyncService.MaxBlocksPerRequest,
+    blockRequestTimeoutMillis: Long = SyncService.BlockRequestTimeoutMillis
 ) extends LazyLogging:
   import SyncCodec.*
 
@@ -286,6 +287,7 @@ final class SyncService(
     upStreams.remove(conn)
     peerFinals.remove(conn)
     peerBestHeads.remove(conn)
+    catchUpFailures.remove(conn)
     ()
 
   private def notePeerBest(conn: PeerConnection, head: HashSlot): Unit =
@@ -303,11 +305,16 @@ final class SyncService(
 
   private val fetchExecutor = threads.fixed("jam-sync-fetch", SyncService.MaxConcurrentFetches)
 
+  private val retryExecutor = threads.scheduled("jam-sync-retry")
+
+  private val catchUpFailures = new ConcurrentHashMap[PeerConnection, Integer]()
+
   /** Stop the import pipeline and wait for an in-flight import to finish —
     * must run before the chain's storage closes (a late import reading a
     * closed RocksDB segfaults in JNI).
     */
   def shutdown(): Unit =
+    retryExecutor.shutdownNow()
     fetchExecutor.shutdownNow() // interrupts response waits
     importExecutor.shutdownNow()
     fetchExecutor.awaitTermination(5, TimeUnit.SECONDS)
@@ -486,7 +493,9 @@ final class SyncService(
     (conn: PeerConnection, stream: MessageStream) =>
       var asked = false
       val receiving = telemetry.flatMap(_.receivingBlockRequest(conn.peerKey))
+      val peer = JamNode.hex(conn.peerKey).take(16)
       def refuse(why: String): Unit =
+        logger.debug(s"CE128 from $peer on stream ${stream.id}: refused: $why")
         telemetry.foreach(_.blockRequestFailed(receiving, why))
         stream.reset()
       stream.onMessage { msg =>
@@ -496,11 +505,17 @@ final class SyncService(
           asked = true
           decodeBlockRequest(msg) match
             case Left(err) =>
-              logger.debug(s"CE128 from ${JamNode.hex(conn.peerKey).take(16)}: $err")
+              logger.debug(s"CE128 from $peer: $err")
               misbehaved(conn, Offence.Malformed)
               refuse(s"malformed request: $err")
             case Right((from, ascending, maxBlocks)) =>
               telemetry.foreach(_.blockRequestReceived(receiving, from, ascending, maxBlocks))
+              val received = System.nanoTime()
+              val order = if ascending then "after" else "back from"
+              logger.debug(
+                s"CE128 from $peer on stream ${stream.id}: $maxBlocks block(s) $order ${from.toHex.take(18)} " +
+                  s"(${serving.queued} request(s) waiting)"
+              )
               val taken = serving.submit(conn, msg.length.toLong) {
                 try
                   if !chain.servable(from) then refuse("block not served: unknown or not on a chain that can be finalized")
@@ -518,6 +533,10 @@ final class SyncService(
                         .toList
                       stream.send(out.toByteArray)
                       stream.finish()
+                      logger.debug(
+                        s"CE128 from $peer on stream ${stream.id}: answered ${sent.size} block(s), ${out.size} bytes, " +
+                          s"${(System.nanoTime() - received) / 1_000_000} ms after it arrived"
+                      )
                       telemetry.foreach(t => reportTransferred(t, receiving, sent))
                 catch
                   case e: Exception =>
@@ -718,6 +737,8 @@ final class SyncService(
                   timed(blocks.foreach(importFetched(peer, askedFrom, request.ascending, _, nextFetched = false)): Unit)
               finally
                 finish(request, answered = blocks.isDefined)
+                if request.ascending then
+                  if blocks.isEmpty then retryCatchUp(peer) else catchUpFailures.remove(peer): Unit
                 pump()
             }
     catch
@@ -733,6 +754,26 @@ final class SyncService(
     * from its tip can bridge. Repeats (from [[importFetched]]) while blocks keep arriving.
     */
   private def catchUp(conn: PeerConnection): Unit = catchUpFrom(conn, chain.best.hash)
+
+  private def retryCatchUp(conn: PeerConnection): Unit =
+    val attempt = catchUpFailures.merge(conn, 1, (a, b) => a + b).intValue
+    if attempt > SyncService.MaxCatchUpRetries then
+      catchUpFailures.remove(conn)
+      logger.info(s"catch-up from ${JamNode.hex(conn.peerKey).take(16)}: no answer after $attempt tries; waiting for its next announcement")
+    else
+      val delay = SyncService.CatchUpRetryMillis * attempt
+      logger.debug(s"catch-up from ${JamNode.hex(conn.peerKey).take(16)} failed; retry $attempt in $delay ms")
+      try
+        retryExecutor.schedule(
+          (() =>
+            val behind = Option(peerBestHeads.get(conn)).exists(h => !chain.hasBlock(h.hash))
+            if held || !conn.isOpen || !behind then catchUpFailures.remove(conn): Unit
+            else catchUp(conn)
+          ): Runnable,
+          delay,
+          TimeUnit.MILLISECONDS
+        ): Unit
+      catch case _: java.util.concurrent.RejectedExecutionException => ()
 
   /** Ask `conn` for the blocks after `from`: our best head, the last block of the previous answer, or our finalized
     * head when the peer has nothing after our best head (see [[importFetched]]).
@@ -756,7 +797,7 @@ final class SyncService(
       StreamKind.BlockRequest,
       Seq(encodeBlockRequest(from, ascending = ascending, maxBlocks = maxBlocks.toLong)),
       10_000,
-      () => 20_000,
+      () => blockRequestTimeoutMillis,
       maxMessages = if strict then 1 else SyncService.MaxResponseMessages,
       excessFails = strict,
       onSent = () =>
@@ -926,6 +967,11 @@ object SyncService:
   val MaxAnswersAhead: Int = 2
 
   val MaxConcurrentFetches: Int = 4
+
+  val BlockRequestTimeoutMillis: Long = 20_000L
+
+  val MaxCatchUpRetries: Int = 5
+  val CatchUpRetryMillis: Long = 1000L
 
   val FetchesKeptForKnownPeers: Int = 1
 

@@ -92,6 +92,11 @@ fn checked_public(bytes: &[u8]) -> Option<BanderPublic> {
     Some(public)
 }
 
+/// The ring for `key_bytes`, 32 bytes a key. A key with no Bandersnatch point is replaced by the padding point
+fn ring_members(key_bytes: &[u8]) -> Vec<BanderPublic> {
+    key_bytes.chunks_exact(32).map(|key| checked_public(key).unwrap_or_else(BanderPublic::padding)).collect()
+}
+
 #[derive(Debug)]
 enum VrfError {
     DeserializationError(&'static str),
@@ -392,26 +397,8 @@ pub extern "system" fn Java_io_forge_jam_vrfs_BandersnatchWrapper_getVerifierCom
         );
     }
 
-    // Step 4: Split the byte array into individual keys
-    let mut pub_keys = Vec::with_capacity(ring_size as usize);
-    for i in 0..ring_size as usize {
-        let start = i * PUBLIC_KEY_SIZE;
-        let end = start + PUBLIC_KEY_SIZE;
-        let key_slice = &key_bytes[start..end];
-        pub_keys.push(key_slice.to_vec());
-    }
-
-    // Step 5: Deserialize each public key using unchecked deserialization
-    let mut ring = Vec::with_capacity(ring_size as usize);
-    for key in pub_keys.iter() {
-        match BanderPublic::deserialize_compressed_unchecked(&mut &key[..]) {
-            Ok(public_key) => ring.push(public_key),
-            Err(_e) => {
-                // Use a padding point as key
-                ring.push(BanderPublic::padding());
-            }
-        }
-    }
+    // Steps 4-5: Decode each public key, the padding point standing in for a key that is not one
+    let ring = ring_members(&key_bytes);
 
     // Step 6: Create the Verifier
     let verifier = match Verifier::new(ring, ring_size) {
@@ -491,16 +478,8 @@ pub extern "system" fn Java_io_forge_jam_vrfs_BandersnatchWrapper_ringVrfSign(
         Err(_) => return return_error_local(&mut env, "Failed to deserialize secret key"),
     };
 
-    // Parse the ring exactly like the verifier-commitment path (padding
-    // point for undecodable keys).
-    let mut ring = Vec::with_capacity(ring_size as usize);
-    for i in 0..ring_size as usize {
-        let key_slice = &key_bytes[i * PUBLIC_KEY_SIZE..(i + 1) * PUBLIC_KEY_SIZE];
-        match BanderPublic::deserialize_compressed_unchecked(&mut &key_slice[..]) {
-            Ok(public_key) => ring.push(public_key),
-            Err(_e) => ring.push(BanderPublic::padding()),
-        }
-    }
+    // The same ring as the verifier-commitment path, or the proof would not verify against gamma_z.
+    let ring = ring_members(&key_bytes);
 
     let input_data = [b"jam_ticket_seal", &entropy_data[..], &[attempt as u8]].concat();
     let io = secret.io_pair(vrf_input_point(&input_data));
@@ -2237,5 +2216,37 @@ mod tests {
         let all = signatures.concat();
         assert!(Verifier::ring_vrf_verify_batch(&entropy, &attempts, &all[..all.len() - 1], &commitment, size as jint).is_err());
         assert!(Verifier::ring_vrf_verify_batch(&entropy, &[], &[], &commitment, size as jint).is_err());
+    }
+
+    #[test]
+    fn ring_key_outside_the_prime_subgroup_becomes_the_padding_point() {
+        let srs = std::fs::read("../../src/main/resources/zcash-srs-2-11-uncompressed.bin").expect("SRS file");
+        initialize_ring_context(&srs, 6).unwrap();
+        let outside = "9720f72b7a2c4f75f21c93a2db27b4ced54a185717f1aaa172785a17d2a6dbae";
+        let keys = [
+            "4fc1cc2146c5463a023a66d1fc72829025ef654f1e1dd5c917c40346c2b3aa06",
+            "7ef0acbb01d1ad5da7a1b576aef6ea9a91b979612ff339970c69fe0004d68e05",
+            "60a294af38653b7f0073767a0b9d10d8bf0efa6804782a9ecd17a9f5fd323b5b",
+            outside,
+            "b9b83ef77c1fda8f4b2909e531e6842bf26d4e6f69ed1405fc8d12d1350e6265",
+            "1e50be41fa601015847ae50ef0946ba5217027653d0ffd7a879c45ca21bab357",
+        ];
+        let point = BanderAffine::deserialize_compressed_unchecked(&hex::decode(outside).unwrap()[..]).unwrap();
+        assert!(point.is_on_curve() && !point.is_in_correct_subgroup_assuming_on_curve());
+
+        let ring = ring_members(&hex::decode(keys.concat()).unwrap());
+        assert_eq!(ring.len(), 6);
+        for (i, key) in ring.iter().enumerate() {
+            assert_eq!(*key == BanderPublic::padding(), i == 3, "ring member {i}");
+        }
+
+        let mut root = Vec::new();
+        Verifier::new(ring, 6).unwrap().commitment.serialize_compressed(&mut root).unwrap();
+        assert_eq!(
+            hex::encode(root),
+            "adc3a4b092a68f637105ba6cc68f31aa4ecd2f079ae8b33c3edf7260d0f4d5f5bc008aa8cdf313c2af2ae77600c72d03\
+             9120bdd0038e82533d78e3548ebe30835feb825b5f20fe637ce56ae66877475d2d28b37c3d516b528dfe6b04162ae2ee\
+             92e630ae2b14e758ab0960e372172203f4c9a41777dadd529971d7ab9d23ab29fe0e9c85ec450505dde7f5ac038274cf"
+        );
     }
 }

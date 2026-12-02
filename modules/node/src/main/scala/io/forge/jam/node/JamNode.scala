@@ -80,6 +80,7 @@ final case class NodeTimings(
     custodyTimeoutMillis: Long = AssurerService.CustodyTimeoutMillis,
     /** Blocks asked for in one CE 128 request. */
     maxBlocksPerRequest: Int = SyncService.MaxBlocksPerRequest,
+    blockRequestTimeoutMillis: Long = SyncService.BlockRequestTimeoutMillis,
     /** Blocks the RPC walks back from a header to tell a work-package's status. */
     maxStatusWalk: Int = RpcApi.MaxStatusWalk
 )
@@ -211,7 +212,8 @@ final class JamNode(
         case _ => ()
   val sync = new SyncService(
     chain, serving, announcing, threads, misbehaved, importTelemetry, scores, telemetry,
-    maxBlocksPerRequest = nodeConfig.timings.maxBlocksPerRequest
+    maxBlocksPerRequest = nodeConfig.timings.maxBlocksPerRequest,
+    blockRequestTimeoutMillis = nodeConfig.timings.blockRequestTimeoutMillis
   )
   private val roleStore = RoleStore.over(blockStore)
   val pools = new ExtrinsicPools(store = roleStore)
