@@ -7,34 +7,53 @@ package io.forge.jam.pvm.engine
   * a lookup with different code builds a new module instead of returning one for other code. The cache keeps a
   * reference to `code`: callers must not modify it afterwards.
   *
-  * The cache holds at most `maxEntries` modules and, as far as it can, at most `maxBytes` of retained memory: an
-  * entry weighs its code plus [[InterpretedModule.retainedBytes]]. A module's weight grows while it runs (blocks are
+  * Keys with byte-identical code share one entry, so a module is built once however many keys name its code.
+  *
+  * The cache holds at most `maxEntries` keys and, as far as it can, at most `maxBytes` of retained memory: an entry
+  * weighs its code plus [[InterpretedModule.retainedBytes]]. A module's weight grows while it runs (blocks are
   * compiled on first use), so the weights are re-read on every insertion and every [[ModuleCache.ReweighEvery]]
-  * lookups, and least recently used entries are dropped until both bounds hold. The most recently used entry always
-  * stays, even when it alone is over `maxBytes`: dropping it would only rebuild it on the next call.
+  * lookups, and least recently used keys are dropped until both bounds hold. The most recently used key always
+  * stays, even when its entry alone is over `maxBytes`: dropping it would only rebuild it on the next call.
   */
 final class ModuleCache[K](maxEntries: Int, maxBytes: Long = Long.MaxValue, maxNativeBytes: Long = Long.MaxValue):
 
-  private final class Entry(val code: Array[Byte], val module: InterpretedModule):
+  private final class Entry(val content: ModuleCache.Code, val module: InterpretedModule):
+    def code: Array[Byte] = content.bytes
     def bytes: Long = code.length.toLong + module.retainedBytes
     def nativeBytes: Long = module.nativeBytes
     val sources = new java.util.concurrent.ConcurrentHashMap[ModuleCache.Source, java.lang.Long]()
+    var keys = 0
 
   // Access-ordered: iteration starts at the least recently used entry. Guarded by its own monitor.
   private val entries = new java.util.LinkedHashMap[K, Entry](16, 0.75f, true)
+  private val byCode = new java.util.HashMap[ModuleCache.Code, Entry]()
   private var lookups = 0
 
   private def totalBytes(): Long =
     var total = 0L
-    val it = entries.values().iterator()
+    val it = byCode.values().iterator()
     while it.hasNext do total += it.next().bytes
     total
 
   private def totalNativeBytes(): Long =
     var total = 0L
-    val it = entries.values().iterator()
+    val it = byCode.values().iterator()
     while it.hasNext do total += it.next().nativeBytes
     total
+
+  private def unbind(entry: Entry): Boolean =
+    entry.keys -= 1
+    if entry.keys > 0 then false
+    else
+      byCode.remove(entry.content)
+      true
+
+  private def bind(key: K, entry: Entry): Unit =
+    val before = entries.put(key, entry)
+    if before ne entry then
+      entry.keys += 1
+      if before != null then unbind(before): Unit
+      trim()
 
   private def trim(): Unit =
     var total = totalBytes()
@@ -42,9 +61,10 @@ final class ModuleCache[K](maxEntries: Int, maxBytes: Long = Long.MaxValue, maxN
     val it = entries.values().iterator()
     while entries.size() > 1 && (entries.size() > maxEntries || total > maxBytes || native > maxNativeBytes) do
       val dropped = it.next()
-      total -= dropped.bytes
-      native -= dropped.nativeBytes
       it.remove()
+      if unbind(dropped) then
+        total -= dropped.bytes
+        native -= dropped.nativeBytes
 
   private def lookup(key: K, code: Array[Byte]): Option[InterpretedModule] =
     val entry = entries.synchronized {
@@ -55,6 +75,28 @@ final class ModuleCache[K](maxEntries: Int, maxBytes: Long = Long.MaxValue, maxN
     }
     if entry != null && java.util.Arrays.equals(entry.code, code) then Some(entry.module) else None
 
+  private def shared(key: K, content: ModuleCache.Code): Option[InterpretedModule] =
+    entries.synchronized {
+      val entry = byCode.get(content)
+      if entry == null then None
+      else
+        bind(key, entry)
+        Some(entry.module)
+    }
+
+  private def store(key: K, content: ModuleCache.Code, module: InterpretedModule): InterpretedModule =
+    entries.synchronized {
+      val raced = byCode.get(content)
+      val entry =
+        if raced != null then raced
+        else
+          val fresh = Entry(content, module)
+          byCode.put(content, fresh)
+          fresh
+      bind(key, entry)
+      entry.module
+    }
+
   /** The cached module for `key` and `code`, or the result of `create`, cached when defined. `create` runs outside
     * the lock; if two threads miss together, the first module stored wins and both return it.
     */
@@ -62,16 +104,8 @@ final class ModuleCache[K](maxEntries: Int, maxBytes: Long = Long.MaxValue, maxN
       create: => Option[InterpretedModule]
   ): Option[InterpretedModule] =
     val found = lookup(key, code).orElse {
-      create.map { module =>
-        entries.synchronized {
-          val raced = entries.get(key)
-          if raced != null && java.util.Arrays.equals(raced.code, code) then raced.module
-          else
-            entries.put(key, Entry(code, module))
-            trim()
-            module
-        }
-      }
+      val content = ModuleCache.Code(code)
+      shared(key, content).orElse(create.map(store(key, content, _)))
     }
     if source != null && found.isDefined then
       val entry = entries.synchronized(entries.get(key))
@@ -114,6 +148,13 @@ object ModuleCache:
 
   object Source:
     def of(bytes: Array[Byte]): Source = Source(java.nio.ByteBuffer.wrap(bytes.clone()).asReadOnlyBuffer())
+
+  private final class Code(val bytes: Array[Byte]):
+    private val hash = java.util.Arrays.hashCode(bytes)
+    override def hashCode: Int = hash
+    override def equals(other: Any): Boolean = other match
+      case that: Code => hash == that.hash && java.util.Arrays.equals(bytes, that.bytes)
+      case _          => false
 
   /** A power of two: every this many lookups the entries are weighed again, as running modules grow. */
   private final val ReweighEvery = 256
