@@ -39,7 +39,7 @@
 use crate::aarch64::analyze_blocks;
 use crate::{
     AluKind, Backend, CmpCond, EmitError, InvLogicalKind, MinMaxKind, MulUpperKind, Op, ShiftKind, Width, DJUMP_HALT,
-    EXIT_FAULT, EXIT_HALT, EXIT_OOG, EXIT_PANIC, HOST_CONTINUE, HOST_OOG, HOST_OOG_NEXT, HOST_PANIC,
+    EXIT_FAULT, EXIT_HALT, EXIT_OOG, EXIT_PANIC, HOST_CONTINUE, HOST_OOG, HOST_OOG_NEXT, HOST_PANIC, INVALID_TARGET,
 };
 use dynasmrt::{dynasm, DynasmApi, DynasmLabelApi};
 
@@ -1457,11 +1457,15 @@ impl Backend for X86_64Backend {
                         dynasm!(a; .arch x64;; st(&mut a, &m, dst, 0));
                     }
                     Op::LoadImmAndJump { dst, imm, target } => {
-                        let tgt = block_labels[blocks.block_of[target as usize]];
                         let d = dst_reg(&m, dst, RAX);
                         mov_imm(&mut a, d, imm as i32 as i64 as u64);
                         commit(&mut a, &m, dst, d);
-                        dynasm!(a; .arch x64; jmp =>tgt);
+                        if target == INVALID_TARGET {
+                            dynasm!(a; .arch x64; jmp =>panic_label);
+                        } else {
+                            let tgt = block_labels[blocks.block_of[target as usize]];
+                            dynasm!(a; .arch x64; jmp =>tgt);
+                        }
                     }
                     Op::LoadImmAndJumpIndirect { dst, base, imm, offset } => {
                         // The address is taken from reg[base] before reg[dst] is written (they may be the same).

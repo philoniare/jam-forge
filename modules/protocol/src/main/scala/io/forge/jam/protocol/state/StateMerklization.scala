@@ -27,6 +27,8 @@ object StateMerklization:
   private val PARALLEL_LEVELS: Int = 2
   private val PARALLEL_MIN_SIZE: Int = 64
 
+  private val KEY_BITS: Int = 31 * 8
+
   def stateMerklize(keyvals: List[KeyValue]): Hash =
     val arr = keyvals.toArray
     merklizeArray(arr, 0, arr.length, 0)
@@ -37,6 +39,8 @@ object StateMerklization:
     if size == 1 then
       val kv = arr(from)
       return Hashing.blake2b256(leaf(kv.key, kv.value))
+    if bitIndex >= KEY_BITS then
+      throw new IllegalArgumentException(s"duplicate state key ${arr(from).key.toHex} ($size entries share it)")
 
     var lo = from
     var hi = until - 1
@@ -58,7 +62,11 @@ object StateMerklization:
           override def call(): Hash = merklizeArray(arr, mid, until, bitIndex + 1)
         })
         val left = merklizeArray(arr, from, mid, bitIndex + 1)
-        (left, rightTask.get())
+        val right =
+          try rightTask.get()
+          catch case e: java.util.concurrent.ExecutionException if e.getCause.isInstanceOf[RuntimeException] =>
+            throw e.getCause
+        (left, right)
       else
         (merklizeArray(arr, from, mid, bitIndex + 1), merklizeArray(arr, mid, until, bitIndex + 1))
 

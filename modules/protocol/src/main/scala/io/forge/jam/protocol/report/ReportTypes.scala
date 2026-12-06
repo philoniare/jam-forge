@@ -104,26 +104,33 @@ object ReportTypes:
         w.compact(r.providedSize)
         w.compact(r.refinementCount)
         w.compact(r.refinementGasUsed)
+        w.compact(r.imports)
         w.compact(r.extrinsicCount)
         w.compact(r.extrinsicSize)
-        w.compact(r.imports)
         w.compact(r.exports)
         w.compact(r.accumulateCount)
         w.compact(r.accumulateTransferCount)
         w.compact(r.accumulateGasUsed),
       r =>
+        val providedCount = r.compact().toInt
+        val providedSize = r.compact()
+        val refinementCount = r.compact()
+        val refinementGasUsed = r.compact()
+        val imports = r.compact()
+        val extrinsicCount = r.compact()
+        val extrinsicSize = r.compact()
         ServiceActivityRecord(
-          r.compact().toInt,
-          r.compact(),
-          r.compact(),
-          r.compact(),
-          r.compact(),
-          r.compact(),
-          r.compact(),
-          r.compact(),
-          r.compact(),
-          r.compact(),
-          r.compact()
+          providedCount = providedCount,
+          providedSize = providedSize,
+          refinementCount = refinementCount,
+          refinementGasUsed = refinementGasUsed,
+          extrinsicCount = extrinsicCount,
+          extrinsicSize = extrinsicSize,
+          imports = imports,
+          exports = r.compact(),
+          accumulateCount = r.compact(),
+          accumulateTransferCount = r.compact(),
+          accumulateGasUsed = r.compact()
         )
     )
 

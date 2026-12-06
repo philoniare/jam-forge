@@ -1,0 +1,146 @@
+name: Fuzz (random seeds)
+
+on:
+    schedule:
+        - cron: '17 3 * * *'
+    workflow_dispatch:
+        inputs:
+            seed:
+                description: 'Base seed (decimal); empty picks a random one'
+                required: false
+                default: ''
+            pvm_iterations:
+                description: 'PVM differential cases'
+                required: false
+                default: '500000'
+            blob_iterations:
+                description: 'PVM program-blob cases'
+                required: false
+                default: '1000000'
+            codec_iterations:
+                description: 'Codec mutations per seed input per mutation kind'
+                required: false
+                default: '1500'
+            server_iterations:
+                description: 'Mutated frames sent to the live fuzz server per seed message'
+                required: false
+                default: '600'
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: false
+
+jobs:
+    seed:
+        runs-on: ubuntu-latest
+        outputs:
+            seed: ${{ steps.pick.outputs.seed }}
+        steps:
+            -   name: Pick the seed
+                id: pick
+                env:
+                    INPUT_SEED: ${{ github.event.inputs.seed }}
+                run: |
+                    if [ -n "$INPUT_SEED" ]; then seed="$INPUT_SEED"; else seed=$(od -An -N4 -tu4 /dev/urandom | tr -d ' '); fi
+                    echo "seed=$seed" >> "$GITHUB_OUTPUT"
+                    echo "### Fuzz seed: \`$seed\`" >> "$GITHUB_STEP_SUMMARY"
+
+    pvm:
+        needs: seed
+        strategy:
+            fail-fast: false
+            matrix:
+                runner: [ ubuntu-latest, ubuntu-24.04-arm ]
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 90
+        env:
+            SEED: ${{ needs.seed.outputs.seed }}
+            PVM_ITERATIONS: ${{ github.event.inputs.pvm_iterations || '500000' }}
+            BLOB_ITERATIONS: ${{ github.event.inputs.blob_iterations || '1000000' }}
+
+        steps:
+            -   name: Checkout code
+                uses: actions/checkout@v7
+                with:
+                    submodules: recursive
+
+            -   name: Set up JDK
+                uses: actions/setup-java@v6
+                with:
+                    distribution: 'temurin'
+                    java-version: '24'
+
+            -   name: Set up sbt
+                uses: sbt/setup-sbt@v1
+
+            -   name: Set up Rust
+                uses: dtolnay/rust-toolchain@stable
+
+            -   name: Cache sbt dependencies
+                uses: actions/cache@v6
+                with:
+                    path: |
+                        ~/.sbt
+                        ~/.ivy2/cache
+                        ~/.cache/coursier
+                    key: ${{ runner.os }}-${{ runner.arch }}-sbt-${{ hashFiles('**/build.sbt', '**/project/**') }}
+                    restore-keys: |
+                        ${{ runner.os }}-${{ runner.arch }}-sbt-
+
+            -   name: Fuzz the PVM
+                run: |
+                    echo "Replay: sbt -Djam.fuzz.seed=$SEED -Djam.fuzz.iterations=$PVM_ITERATIONS -Djam.fuzz.blobIterations=$BLOB_ITERATIONS \"pvm/testOnly io.forge.jam.pvm.fuzz.*\" ($(uname -m))" >> "$GITHUB_STEP_SUMMARY"
+                    sbt -Djam.fuzz.seed=$SEED -Djam.fuzz.iterations=$PVM_ITERATIONS -Djam.fuzz.blobIterations=$BLOB_ITERATIONS \
+                        "pvm/testOnly io.forge.jam.pvm.fuzz.*"
+
+            -   name: Upload shrunk reproducers
+                if: failure()
+                uses: actions/upload-artifact@v4
+                with:
+                    name: pvm-fuzz-${{ runner.arch }}-seed-${{ env.SEED }}
+                    path: target/pvm-fuzz/
+                    if-no-files-found: ignore
+
+    codec:
+        needs: seed
+        runs-on: ubuntu-latest
+        timeout-minutes: 90
+        env:
+            SEED: ${{ needs.seed.outputs.seed }}
+            CODEC_ITERATIONS: ${{ github.event.inputs.codec_iterations || '1500' }}
+            SERVER_ITERATIONS: ${{ github.event.inputs.server_iterations || '600' }}
+
+        steps:
+            -   name: Checkout code
+                uses: actions/checkout@v7
+                with:
+                    submodules: recursive
+
+            -   name: Set up JDK
+                uses: actions/setup-java@v6
+                with:
+                    distribution: 'temurin'
+                    java-version: '24'
+
+            -   name: Set up sbt
+                uses: sbt/setup-sbt@v1
+
+            -   name: Set up Rust
+                uses: dtolnay/rust-toolchain@stable
+
+            -   name: Cache sbt dependencies
+                uses: actions/cache@v6
+                with:
+                    path: |
+                        ~/.sbt
+                        ~/.ivy2/cache
+                        ~/.cache/coursier
+                    key: ${{ runner.os }}-sbt-${{ hashFiles('**/build.sbt', '**/project/**') }}
+                    restore-keys: |
+                        ${{ runner.os }}-sbt-
+
+            -   name: Fuzz the codecs and the fuzz server
+                run: |
+                    echo "Replay: sbt -Djam.fuzz.codec.seed=$SEED -Djam.fuzz.codec.iterations=$CODEC_ITERATIONS -Djam.fuzz.codec.serverIterations=$SERVER_ITERATIONS \"core/testOnly io.forge.jam.core.fuzz.*\" \"conformance/testOnly io.forge.jam.conformance.fuzz.*\"" >> "$GITHUB_STEP_SUMMARY"
+                    sbt -Djam.fuzz.codec.seed=$SEED -Djam.fuzz.codec.iterations=$CODEC_ITERATIONS -Djam.fuzz.codec.serverIterations=$SERVER_ITERATIONS \
+                        "core/testOnly io.forge.jam.core.fuzz.*" "conformance/testOnly io.forge.jam.conformance.fuzz.*"

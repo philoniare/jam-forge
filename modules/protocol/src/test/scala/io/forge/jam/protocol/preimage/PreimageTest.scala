@@ -68,6 +68,60 @@ class PreimageTest extends AnyFunSuite with Matchers:
           assertPreimageStateEquals(testCase.postState, postState, testCaseName)
   }
 
+  private val stateCodec = summon[io.forge.jam.core.codec.Codec[PreimageState]]
+
+  private def loadVector(cfgName: String, name: String): PreimageCase =
+    TestFileLoader.loadJsonFromTestVectors[PreimageCase](s"stf/preimages/$cfgName", name)
+      .fold(error => fail(s"Failed to load $name: $error"), identity)
+
+  private def withSolicited(c: PreimageCase, p: Preimage): PreimageCase =
+    val request = PreimageHistory(PreimageHistoryKey(p.hash, p.blob.length.toLong), Nil)
+    c.copy(preState = c.preState.copy(accounts = c.preState.accounts.map { acc =>
+      if acc.id == p.requester.toLong then acc.copy(data = acc.data.copy(lookupMeta = acc.data.lookupMeta :+ request))
+      else acc
+    }))
+
+  private def run(c: PreimageCase): (PreimageState, PreimageOutput) =
+    PreimageTransition.stfInternal(c.input, c.preState)
+
+  for cfgName <- List("tiny", "full") do
+    test(s"$cfgName: more than 256 preimages in the extrinsic is TooManyPreimages, state unchanged") {
+      val vector = loadVector(cfgName, "preimages_max_count-1")
+      vector.input.preimages.size shouldBe 256
+      val extra = Preimage(vector.input.preimages.last.requester, JamBytes(Array.fill(64)(0xff.toByte)))
+      val solicited = withSolicited(vector, extra)
+      val over = solicited.copy(input = vector.input.copy(preimages = vector.input.preimages :+ extra))
+
+      val (postState, output) = run(over)
+      output.left.toOption shouldBe Some(PreimageErrorCode.TooManyPreimages)
+      stateCodec.encode(postState) shouldBe stateCodec.encode(over.preState)
+      run(solicited)._2.left.toOption shouldBe None
+    }
+
+    test(s"$cfgName: more than 2^25 octets of preimage data is PreimagesTooBig, state unchanged") {
+      val vector = loadVector(cfgName, "preimage_needed-1")
+      val requester = ServiceId(vector.preState.accounts.head.id.toInt)
+      val big = Preimage(requester, JamBytes(new Array[Byte]((1 << 25) + 1)))
+      val over = withSolicited(vector, big).copy(input = vector.input.copy(preimages = List(big)))
+
+      val (postState, output) = run(over)
+      output.left.toOption shouldBe Some(PreimageErrorCode.PreimagesTooBig)
+      stateCodec.encode(postState) shouldBe stateCodec.encode(over.preState)
+      val atLimit = Preimage(requester, JamBytes(new Array[Byte](1 << 25)))
+      val ok = withSolicited(vector, atLimit).copy(input = vector.input.copy(preimages = List(atLimit)))
+      run(ok)._2.left.toOption shouldBe None
+    }
+
+  test("authoring: the preimage selection keeps within both extrinsic limits and its order") {
+    val many = (0 until 300).toList.map(i => Preimage(ServiceId(1), JamBytes(Array[Byte]((i >> 8).toByte, i.toByte))))
+    PreimageTransition.withinExtrinsicLimits(many) shouldBe many.take(256)
+    val big = Preimage(ServiceId(1), JamBytes(new Array[Byte]((1 << 25) - 10)))
+    val second = Preimage(ServiceId(2), JamBytes(new Array[Byte](20)))
+    val small = Preimage(ServiceId(3), JamBytes(new Array[Byte](10)))
+    PreimageTransition.withinExtrinsicLimits(List(big, second, small)) shouldBe List(big, small)
+    PreimageTransition.extrinsicLimitError(List(big, small)) shouldBe None
+  }
+
   // Helper method to compare PreimageOutput instances
   private def assertPreimageOutputEquals(
     expected: PreimageOutput,

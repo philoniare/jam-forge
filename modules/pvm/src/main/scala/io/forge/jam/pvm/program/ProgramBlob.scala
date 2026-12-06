@@ -116,7 +116,7 @@ object ProgramBlob:
     val bitmask = new Array[Byte](bitmaskLength)
     System.arraycopy(data, offset, bitmask, 0, bitmaskLength)
 
-    val jumpTable = JumpTable(jumpTableData, jumpTableEntrySize)
+    val jumpTable = JumpTable.ofBlob(jumpTableData, jumpTableEntrySize, jumpTableEntryCount)
 
     Some(ProgramBlob(
       code = code,

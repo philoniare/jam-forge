@@ -231,6 +231,8 @@ object PreimageTypes:
   enum PreimageErrorCode:
     case PreimageUnneeded
     case PreimagesNotSortedUnique
+    case PreimagesTooBig
+    case TooManyPreimages
 
   object PreimageErrorCode:
     given Codec[PreimageErrorCode] = uint8.xmap(
@@ -243,6 +245,7 @@ object PreimageTypes:
         cursor.as[String].map {
           case "preimage_unneeded" => PreimageErrorCode.PreimageUnneeded
           case "preimages_not_sorted_unique" => PreimageErrorCode.PreimagesNotSortedUnique
+          case "preimages_too_big" => PreimageErrorCode.PreimagesTooBig
         }
       }
 

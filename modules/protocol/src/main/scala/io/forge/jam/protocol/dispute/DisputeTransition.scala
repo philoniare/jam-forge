@@ -159,7 +159,7 @@ object DisputeTransition:
         var voteIdx = 0
         for vote <- verdict.votes do
           if vote.validatorIndex.toInt >= validatorSet.size then
-            break(Left(DisputeErrorCode.BadSignature))
+            break(Left(DisputeErrorCode.BadValidatorIndex))
           val validator = validatorSet(vote.validatorIndex.toInt)
           val prefixBytes =
             if vote.vote then constants.JAM_VALID_BYTES

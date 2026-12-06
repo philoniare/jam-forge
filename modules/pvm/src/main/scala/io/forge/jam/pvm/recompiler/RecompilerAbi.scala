@@ -305,12 +305,15 @@ object RecompilerAbi:
 
   val MaxPreparedBlockGas: Long = 4_000_000L
 
+  val MaxZeroWidthJumpTable: Int = 1 << 16
+
   def prepareWithin(
       code: Array[Byte],
       bitmask: Array[Byte],
       jumpTable: io.forge.jam.pvm.program.JumpTable,
       maxBlockGas: Long
   ): Option[PreparedProgram] =
+    if jumpTable.entrySize == 0 && jumpTable.len > MaxZeroWidthJumpTable then return None
     // Pass 1: decode the whole blob, recording each instruction's byte offset.
     val instrs = scala.collection.mutable.ArrayBuffer.empty[Instruction]
     val indexAt = new Array[Int](code.length)
@@ -365,10 +368,11 @@ object RecompilerAbi:
       // the whole instruction with Panic ("static jump/branch targets valid
       // only at block leaders / jump-table entries; otherwise panic").
       val invalidTarget = staticTargetField(instrs(i)) match
+        case _ if instrs(i).isInstanceOf[Instruction.LoadImmAndJump] => false
         case StaticTargetField.TargetInImm => mapped.imm == InvalidTarget
         case StaticTargetField.TargetInImm2 => mapped.imm2 == InvalidTarget
         case StaticTargetField.NoStaticTarget => false
-      val invalidFallThrough = i == n - 1 && isConditionalBranch(instrs(i))
+      val invalidFallThrough = i == n - 1 && (isConditionalBranch(instrs(i)) || instrs(i) == Instruction.Fallthrough)
       val raw =
         if invalidTarget || invalidFallThrough then mapInstruction(Instruction.Panic, targetIndex)
         else mapped

@@ -332,6 +332,14 @@ class ReportTest extends AnyFunSuite with Matchers:
     postState shouldBe preState
   }
 
+  test("the ReportState vector codec encodes service records in the vectors' field order (report_curr_rotation-1)") {
+    val folderPath = "stf/reports/tiny"
+    val name = "report_curr_rotation-1"
+    val (testCase, binary) = TestFileLoader.loadTestDataFromTestVectors[ReportCase](folderPath, name)
+      .fold(err => fail(s"Failed to load $name: $err"), identity)
+    ReportCase.codec(TinyConfig.coresCount).encode(testCase) shouldBe binary
+  }
+
   test("tiny config state transition from test vectors") {
     val folderPath = "stf/reports/tiny"
     val testCaseNamesResult = TestFileLoader.getTestFilenamesFromTestVectors(folderPath)

@@ -237,6 +237,24 @@ class DisputeTest extends AnyFunSuite with Matchers:
       assertDisputeStateEquals(testCase.postState, postState, testCaseName)
   }
 
+  for (cfgName, cfg) <- List("tiny" -> TinyConfig, "full" -> FullConfig) do
+    test(s"$cfgName: a judgement validator index outside the validator set is BadValidatorIndex, state unchanged") {
+      val folderPath = s"stf/disputes/$cfgName"
+      val vector = TestFileLoader.loadJsonFromTestVectors[DisputeCase](folderPath, "progress_with_culprits-2")
+        .fold(error => fail(s"Failed to load progress_with_culprits-2: $error"), identity)
+      val verdict = vector.input.disputes.verdicts.head
+      val last = verdict.votes.size - 1
+      val badVerdict =
+        verdict.copy(votes = verdict.votes.updated(last, verdict.votes(last).copy(validatorIndex = ValidatorIndex(cfg.validatorCount))))
+      val disputes = vector.input.disputes.copy(verdicts = vector.input.disputes.verdicts.updated(0, badVerdict))
+
+      val (postState, output) = DisputeTransition.stfInternal(DisputeInput(disputes), vector.preState, cfg)
+
+      output.left.toOption shouldBe Some(DisputeErrorCode.BadValidatorIndex)
+      val stateCodec = DisputeState.codec(cfg.coresCount)
+      stateCodec.encode(postState) shouldBe stateCodec.encode(vector.preState)
+    }
+
   // Helper method to compare DisputeOutput instances
   private def assertDisputeOutputEquals(
     expected: DisputeOutput,

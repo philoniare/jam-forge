@@ -2,7 +2,7 @@
 use crate::{
     AluKind, Backend, CmpCond, EmitError, InvLogicalKind, MinMaxKind, MulUpperKind, Op, ShiftKind, Width,
     DJUMP_HALT, EXIT_FAULT, EXIT_HALT, EXIT_OOG, EXIT_PANIC, HOST_CONTINUE, HOST_OOG, HOST_OOG_NEXT,
-    HOST_PANIC,
+    HOST_PANIC, INVALID_TARGET,
 };
 use dynasmrt::{dynasm, DynasmApi, DynasmLabelApi};
 
@@ -1484,8 +1484,12 @@ impl Backend for Aarch64Backend {
                             ; sxtw x8, w8
                             ; str x8, [x0, #dst * 8]
                         );
-                        let tgt = block_labels[blocks.block_of[target as usize]];
-                        dynasm!(a; .arch aarch64; b =>tgt);
+                        if target == INVALID_TARGET {
+                            dynasm!(a; .arch aarch64; b =>panic_label);
+                        } else {
+                            let tgt = block_labels[blocks.block_of[target as usize]];
+                            dynasm!(a; .arch aarch64; b =>tgt);
+                        }
                     }
                     Op::LoadImmAndJumpIndirect { dst, base, imm, offset } => {
                         let dstr = dst as u32;

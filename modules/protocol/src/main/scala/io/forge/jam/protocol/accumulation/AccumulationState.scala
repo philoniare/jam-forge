@@ -13,7 +13,6 @@ import io.circe.Decoder
 import io.forge.jam.core.codec.Codec
 import io.forge.jam.core.codec.codecs.*
 import io.forge.jam.core.codec.JamCodecs
-import io.forge.jam.core.codec.JamCodecs.jamBytesCodec
 
 import scala.collection.mutable
 
@@ -441,7 +440,7 @@ object AccumulationState:
 
     val accumulatedCodec: Codec[List[List[JamBytes]]] =
       JamCodecs.fixedSizeList(
-        JamCodecs.compactPrefixedList(summon[Codec[JamBytes]]),
+        JamCodecs.compactPrefixedList(bytes(32)),
         epochLength
       )
 
@@ -587,7 +586,7 @@ object AccumulationOutputData:
   // AccumulationOutputData codec - only used for decoding in tests
   // Encoding is handled via custom logic in AccumulationOutput
   given Codec[AccumulationOutputData] =
-    compactBytes
+    bytes(32)
       .xmap(
         ok => AccumulationOutputData(ok)(),
         a => a.ok

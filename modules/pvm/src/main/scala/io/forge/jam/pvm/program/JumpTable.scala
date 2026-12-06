@@ -9,9 +9,9 @@ import io.forge.jam.pvm.Abi
  * Each entry is a fixed-size little-endian integer (1-4 bytes).
  *
  * @param blob The underlying byte array containing jump addresses
- * @param entrySize Size of each jump table entry in bytes (1-4)
+ * @param entrySize Size of each jump table entry in bytes (0-4)
  */
-final case class JumpTable(blob: Array[Byte], entrySize: Int) extends Iterable[Int]:
+final case class JumpTable(blob: Array[Byte], entrySize: Int, zeroWidthCount: Int) extends Iterable[Int]:
 
   /**
    * Check if the jump table is empty.
@@ -22,7 +22,7 @@ final case class JumpTable(blob: Array[Byte], entrySize: Int) extends Iterable[I
    * Get the number of entries in the jump table.
    */
   def len: Int =
-    if entrySize == 0 then 0
+    if entrySize == 0 then zeroWidthCount
     else blob.length / entrySize
 
   /**
@@ -45,7 +45,8 @@ final case class JumpTable(blob: Array[Byte], entrySize: Int) extends Iterable[I
    */
   def getByIndex(index: Int): Option[Int] =
     // A negative index comes from a djump address ≥ 2^31 + 2; it is past |j| so the jump panics
-    if entrySize == 0 || index < 0 then None
+    if index < 0 then None
+    else if entrySize == 0 then (if index < zeroWidthCount then Some(0) else None)
     else
       val start = index.toLong * entrySize
       if start > Int.MaxValue then None
@@ -94,6 +95,9 @@ object JumpTable:
   /** Empty jump table */
   val Empty: JumpTable = JumpTable(Array.emptyByteArray, 0)
 
+  def ofBlob(blob: Array[Byte], entrySize: Int, count: Int): JumpTable =
+    new JumpTable(blob, entrySize, if entrySize == 0 then count else 0)
+
   /**
    * Create a jump table from a byte array and entry size.
    *
@@ -102,4 +106,4 @@ object JumpTable:
    * @return JumpTable instance
    */
   def apply(blob: Array[Byte], entrySize: Int): JumpTable =
-    new JumpTable(blob, entrySize)
+    new JumpTable(blob, entrySize, 0)

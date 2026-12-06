@@ -21,6 +21,27 @@ import io.forge.jam.protocol.state.TrieBackedJamState
  */
 object PreimageTransition:
 
+  val MaxPreimagesCount: Int = 256
+
+  val MaxPreimagesDataSize: Long = 1L << 25
+
+  def extrinsicLimitError(preimages: List[Preimage]): Option[PreimageErrorCode] =
+    if preimages.sizeIs > MaxPreimagesCount then Some(PreimageErrorCode.TooManyPreimages)
+    else if preimages.iterator.map(_.blob.length.toLong).sum > MaxPreimagesDataSize then
+      Some(PreimageErrorCode.PreimagesTooBig)
+    else None
+
+  def withinExtrinsicLimits(sorted: List[Preimage]): List[Preimage] =
+    val out = List.newBuilder[Preimage]
+    var count = 0
+    var size = 0L
+    for p <- sorted do
+      if count < MaxPreimagesCount && size + p.blob.length <= MaxPreimagesDataSize then
+        out += p
+        count += 1
+        size += p.blob.length
+    out.result()
+
   /**
    * Compare two preimages by (requester, blob).
    * Returns negative if first < second, 0 if equal, positive if first > second.
@@ -93,7 +114,9 @@ object PreimageTransition:
     preimages: List[Preimage],
     isProvidable: (Long, Array[Byte], Int) => Boolean
   ): Either[PreimageErrorCode, Unit] =
-    if !arePreimagesSortedAndUnique(preimages) then
+    val limitError = extrinsicLimitError(preimages)
+    if limitError.isDefined then Left(limitError.get)
+    else if !arePreimagesSortedAndUnique(preimages) then
       Left(PreimageErrorCode.PreimagesNotSortedUnique)
     else
       val unneeded = preimages.exists { submission =>

@@ -153,26 +153,39 @@ object MemoryMap:
       if !isPowerOfTwo(pageSize) then
         return Left("Page size must be power of two")
 
-      val alignedRoData = alignToPage(pageSize, roDataSize)
-      val alignedRwData = alignToPage(pageSize, rwDataSize)
-      val alignedStack = alignToPage(pageSize, stackSize)
-      val alignedAux = alignToPage(pageSize, auxDataSize)
-
-      // RW data starts at 2*ZZ + aligned RO data size (zone-aligned)
-      val rwDataAddr = UInt(2L * PvmConstants.ZZ.toLong + alignToPage(PvmConstants.ZZ, roDataSize).toLong)
-      val heapBase = ULong(rwDataAddr.toLong)
-
       // Stack base is fixed at 0xfefe0000, stack grows down
       val stackHigh = PvmConstants.StackBaseAddress  // 0xfefe0000
-      val stackLow = UInt((stackHigh.toLong - alignedStack.toLong).toInt)
+      val rwDataAddrL = 2L * PvmConstants.ZZ.toLong + alignToPageL(PvmConstants.ZZ, roDataSize)
+      val alignedRoDataL = alignToPageL(pageSize, roDataSize)
+      val alignedRwDataL = alignToPageL(pageSize, rwDataSize)
+      val alignedStackL = alignToPageL(pageSize, stackSize)
+      val alignedAuxL = alignToPageL(pageSize, auxDataSize)
+      if alignedRoDataL > Int.MaxValue || alignedRwDataL > Int.MaxValue || alignedStackL > Int.MaxValue ||
+        alignedAuxL > Int.MaxValue
+      then return Left("Memory size exceeded: a memory region is larger than 2^31 - 1 bytes")
+      if rwDataAddrL > stackHigh.toLong then
+        return Left("Memory size exceeded: read-only data would overlap stack")
+      if alignedStackL > stackHigh.toLong - rwDataAddrL then
+        return Left("Memory size exceeded: stack would overlap read-write data")
+
+      val alignedRoData = UInt(alignedRoDataL.toInt)
+      val alignedStack = UInt(alignedStackL.toInt)
+      val alignedAux = UInt(alignedAuxL.toInt)
+
+      // RW data starts at 2*ZZ + aligned RO data size (zone-aligned)
+      val rwDataAddr = UInt(rwDataAddrL.toInt)
+      val heapBase = ULong(rwDataAddr.toLong)
+
+      val stackLow = UInt((stackHigh.toLong - alignedStackL).toInt)
 
       // Aux/input region starts at 0xfeff0000
       val auxDataAddr = PvmConstants.InputStartAddress  // 0xfeff0000
 
       // Validate that heap doesn't overlap with stack
-      val heapEndMax = rwDataAddr.toLong + alignedRwData.toLong
+      val heapEndMax = rwDataAddrL + alignedRwDataL
       if heapEndMax > stackLow.toLong then
         return Left("Memory size exceeded: heap would overlap stack")
+      val alignedRwData = UInt(alignedRwDataL.toInt)
 
       val maxHeap = UInt((stackLow.toLong - heapBase.toLong).toInt)
 
@@ -192,8 +205,8 @@ object MemoryMap:
     private def isPowerOfTwo(n: UInt): Boolean =
       n.signed != 0 && (n.signed & (n.signed - 1)) == 0
 
-    private def alignToPage(pageSize: UInt, size: UInt): UInt =
-      if (size.signed & (pageSize.signed - 1)) == 0 then size
-      else UInt((size.signed + pageSize.signed) & (-pageSize.signed))
+    private def alignToPageL(pageSize: UInt, size: UInt): Long =
+      val p = pageSize.toLong
+      (size.toLong + p - 1) / p * p
 
   def builder(pageSize: UInt): Builder = new Builder(pageSize)

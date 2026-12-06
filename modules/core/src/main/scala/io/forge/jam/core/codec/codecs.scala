@@ -79,7 +79,7 @@ object codecs:
   /** Writes nothing and decodes to `value`. */
   def provide[A](value: A): Codec[A] = Codec.of((_, _) => (), _ => value, 0)
 
-  /** `size` encoded with `sizeCodec`, then the value, which must decode within that many bytes. */
+  /** `size` encoded with `sizeCodec`, then the value, which must use exactly that many bytes. */
   def variableSize[A](sizeCodec: Codec[Int], valueCodec: Codec[A]): Codec[A] = new Codec[A]:
     def write(out: ByteWriter, value: A): Unit =
       val encoded = valueCodec.encode(value)
@@ -87,7 +87,10 @@ object codecs:
       out.bytes(encoded)
     def read(in: ByteReader): A =
       val n = sizeCodec.read(in)
-      valueCodec.read(in.sub(n))
+      val sub = in.sub(n)
+      val value = valueCodec.read(sub)
+      if !sub.isEmpty then sub.failNonCanonical(s"${sub.remaining} byte(s) of slack after a size-prefixed value")
+      value
 
   /** Option with a 0/1 discriminator byte. */
   def option[A](c: Codec[A]): Codec[Option[A]] = new Codec[Option[A]]:

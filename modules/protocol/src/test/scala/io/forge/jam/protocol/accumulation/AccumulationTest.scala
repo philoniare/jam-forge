@@ -294,6 +294,18 @@ class AccumulationTest extends AnyFunSuite with Matchers:
     expected.data.preimageRequests.size shouldBe actual.data.preimageRequests.size withClue
       s"PreimageRequests size mismatch for service ${expected.id} in test case: $testCaseName"
 
+  test("the AccumulationCase vector codec decodes its own encoding and matches the vectors (accumulate_ready_queued_reports-1)") {
+    val folderPath = "stf/accumulate/tiny"
+    val name = "accumulate_ready_queued_reports-1"
+    val (testCase, binary) = TestFileLoader.loadTestDataFromTestVectors[AccumulationCase](folderPath, name)
+      .fold(err => fail(s"Failed to load $name: $err"), identity)
+    val codec = AccumulationCase.codec(TinyConfig.coresCount, TinyConfig.epochLength)
+    val bytes = codec.encode(testCase)
+    val decoded = codec.decode(bytes).fold(err => fail(s"Cannot decode own encoding of $name: $err"), identity)
+    codec.encode(decoded) shouldBe bytes
+    bytes shouldBe binary
+  }
+
   test("full config state transition - all test vectors") {
     val folderPath = "stf/accumulate/full"
     val testCaseNamesResult = TestFileLoader.getTestFilenamesFromTestVectors(folderPath)

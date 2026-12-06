@@ -117,3 +117,5 @@ object ImportErrorText:
   private def preimages(code: PreimageErrorCode): String = code match
     case PreimageErrorCode.PreimageUnneeded          => "preimage not required"
     case PreimageErrorCode.PreimagesNotSortedUnique  => "preimages not sorted or unique"
+    case PreimageErrorCode.PreimagesTooBig           => "preimages data too big"
+    case PreimageErrorCode.TooManyPreimages          => "too many preimages"

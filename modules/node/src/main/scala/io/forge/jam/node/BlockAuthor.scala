@@ -11,6 +11,7 @@ import io.forge.jam.core.types.header.Header
 import io.forge.jam.core.types.tickets.TicketEnvelope
 import io.forge.jam.crypto.{BandersnatchVrf, SigningContext}
 import io.forge.jam.protocol.pipeline.{BlockPipeline, ExtrinsicHashing, StageTimers}
+import io.forge.jam.protocol.preimage.PreimageTransition
 import io.forge.jam.protocol.safrole.SafroleTransition
 import io.forge.jam.protocol.safrole.SafroleTypes.{SafroleInput, TicketsOrKeys}
 import io.forge.jam.vrfs.BandersnatchWrapper
@@ -244,7 +245,9 @@ final class BlockAuthor(
     // Fill from the pools.
     val extrinsic = Extrinsic(
       tickets = includedTickets.map(_._2),
-      preimages = pools.takePreimages(p => preimageState.get(p).forall(_.contains(true))),
+      preimages = PreimageTransition.withinExtrinsicLimits(
+        pools.takePreimages(p => preimageState.get(p).forall(_.contains(true)))
+      ),
       guarantees = plan.guarantees,
       assurances = plan.assurances,
       disputes = disputes.dispute

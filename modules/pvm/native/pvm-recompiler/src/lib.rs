@@ -185,6 +185,8 @@ pub const OP_STORE_IMM_INDIRECT_U64: u32 = 73;
 /// whole-program return address (2^32 - 2^16).
 pub const DJUMP_HALT: u64 = 0xFFFF_0000;
 
+pub const INVALID_TARGET: u32 = u32::MAX;
+
 // Exit codes returned by execute. Must match the Scala differential mapping.
 pub const EXIT_HALT: u32 = 0; // clean exit (djump to the halt sentinel)
 pub const EXIT_PANIC: u32 = 1; // trap, or djump to a non-jump-table target
@@ -380,6 +382,7 @@ impl Op {
                 | Op::Fallthrough
                 | Op::Djump { .. }
                 | Op::LoadImmAndJumpIndirect { .. }
+                | Op::LoadImmAndJump { target: INVALID_TARGET, .. }
         )
     }
     /// The branch/jump target instruction index, if any.
@@ -391,8 +394,8 @@ impl Op {
             | Op::BranchEqImm { target, .. }
             | Op::BranchNeImm { target, .. }
             | Op::BranchCmpImm { target, .. }
-            | Op::BranchCmp { target, .. }
-            | Op::LoadImmAndJump { target, .. } => Some(*target),
+            | Op::BranchCmp { target, .. } => Some(*target),
+            Op::LoadImmAndJump { target, .. } if *target != INVALID_TARGET => Some(*target),
             _ => None,
         }
     }
@@ -3364,6 +3367,24 @@ mod tests {
         assert_eq!(regs[1], 42, "reg[dst] must be written to the load-immediate value");
         assert_eq!(regs[2], 7, "must have jumped to instruction 3, not fallen through");
         assert_eq!(out.pc, 4 * 4);
+    }
+
+    #[test]
+    fn load_imm_and_jump_to_an_invalid_target_writes_the_register_then_panics_at_itself() {
+        let mut prog = with_pcs(vec![
+            ri(OP_LOAD_IMM64, 2, 0, 0, 5),
+            ri(OP_LOAD_IMM_AND_JUMP, 1, 0, 0, 42),
+            ri(OP_LOAD_IMM64, 2, 0, 0, 99),
+            ri(OP_PANIC, 0, 0, 0, 0),
+        ]);
+        prog[1].imm2 = -1i64;
+        let mut regs = [0u64; 13];
+        let mut gas = 100i64;
+        let (exit, out) = run(&prog, &mut regs, &mut gas);
+        assert_eq!(exit, EXIT_PANIC);
+        assert_eq!(regs[1], 42, "reg[dst] keeps the load-immediate value");
+        assert_eq!(regs[2], 5, "nothing after the panic runs");
+        assert_eq!(out.pc, 4, "pc is the load_imm_jump's own pc");
     }
 
     #[test]

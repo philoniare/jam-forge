@@ -46,6 +46,8 @@ class ProtocolHandler(
   private var sessionFeatures: Int = 0
   private var skipAncestryValidation: Boolean = true
 
+  private var initialized: Boolean = false
+
   private val lengthBuf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
 
   /** Serve one connection until the peer closes it, a frame fails to decode, or an out-of-protocol error ends the
@@ -58,6 +60,9 @@ class ProtocolHandler(
       // Only this side closes the channel (FuzzServer.close); a peer that goes away shows up as EOF or an IOException.
       case _: ClosedChannelException =>
         logger.logInfo("Connection closed by server shutdown")
+      case error: StackOverflowError =>
+        println("[JAM-FORGE ERROR] Stack overflow while serving a request, connection terminated")
+        logger.logError("Stack overflow while serving a request, connection terminated", error)
       case NonFatal(error) =>
         println(
           s"[JAM-FORGE ERROR] Protocol error, connection terminated: ${error.getClass.getSimpleName} - ${Option(error.getMessage).getOrElse("unknown")}"
@@ -104,8 +109,10 @@ class ProtocolHandler(
       readExactly(channel, body, eofAllowed = false)
       try
         // Decoded in place: nothing else holds the frame array.
-        val (msg, _) =
+        val (msg, used) =
           StageTimers.time("fuzz/decode")(ProtocolMessage.decodeMessage(JamBytes.wrap(body.array()), 0, config))
+        if used != length then
+          throw new CodecDecodingException(s"${length - used} trailing byte(s) after a complete message in the frame")
         ReadResult.Decoded(msg, length)
       catch
         case e: CodecDecodingException if e.nonCanonical && (body.get(0) & 0xff) == ImportBlock.DISCRIMINANT =>
@@ -190,8 +197,14 @@ class ProtocolHandler(
   /** Handle Initialize message.
     */
   private def handleInitialize(init: Initialize): ProtocolMessage =
+    if initialized then throw new IllegalStateException("Second Initialize in one session")
+    initialized = true
     // Stage timers, when on, cover the session's own imports, not the warmup that ran before it.
     io.forge.jam.protocol.pipeline.StageTimers.reset()
+    val keys = new java.util.HashSet[JamBytes](init.keyvals.size * 2)
+    init.keyvals.foreach { kv =>
+      if !keys.add(kv.key) then throw new IllegalArgumentException(s"Initialize repeats state key ${kv.key.toHex}")
+    }
     blockImporter = new BlockImporter(config, skipAncestryValidation)
 
     val headerHash = Hashing.blake2b256(io.forge.jam.core.types.header.Header.headerCodec(config.epochLength).encode(init.header))
