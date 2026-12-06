@@ -529,10 +529,10 @@ class TracesTest extends AnyFunSuite with Matchers:
       assertFullImport(traceName)
     }
 
-  // Under the fuzz spec (davxy/jam-conformance#215) V = 255 at genesis, but a designate can resize the set to any
+  // Under the fuzz spec (davxy/jam-conformance#215) V = 51 at genesis, but a designate can resize the set to any
   // size in {6, 9, ..., 3C} (GP 0.8.0 §safrole eq:valcount). Importing the 6-validator traces with V configured as
-  // 255 shows block import sizes validator data from the state (|kappa|, |lambda|, |gamma_P|), not from V.
-  // The ring commitment is unaffected: ark-vrf uses the same 512-point domain for any ring of 6..255 keys.
+  // 51 shows block import sizes validator data from the state (|kappa|, |lambda|, |gamma_P|), not from V.
+  // The ring commitment is unaffected: ark-vrf uses the same 512-point domain for any ring of 6..51 keys.
   private val resizedConfig = ChainConfig.TINY.copy(validatorCount = ChainConfig.FUZZ.validatorCount)
 
   for traceName <- Seq("fallback", "safrole", "storage", "preimages") do

@@ -138,27 +138,22 @@ object ChainConfig:
   )
 
   /**
-   * Fuzz configuration from davxy/jam-conformance#215: `FULL` with shorter periods and fewer cores, so a fuzz
-   * session crosses many epochs and the validator set can be resized by `designate`.
-   *
-   * Genesis has `V = 3C = 255` validators. Designates may resize the set to any size in
-   * `{6, 9, ..., 255}` (GP 0.8.0 §safrole `eq:valcount`), so code must size validator lists from the
-   * state (`|kappa|`, `|lambda|`), not from `validatorCount`.
+   * Fuzz configuration for testing with 51 validators.
    */
   val FUZZ: ChainConfig = FULL.copy(
-    validatorCount = 255,
-    coresCount = 85,
-    preimageExpungePeriod = 900,
-    epochLength = 60,
-    contestDuration = 50,
+    validatorCount = 51,
+    coresCount = 17,
+    preimageExpungePeriod = 32,
+    epochLength = 30,
+    contestDuration = 25,
     maxTicketsPerExtrinsic = 4,
     rotationPeriod = 5,
-    maxBlockGas = gasFromMs(875),
+    maxBlockGas = gasFromMs(170),
     maxRefineGas = gasFromMs(1_250),
-    maxLookupAnchorAge = 600L,
-    ticketCutoff = 50,
-    ecPieceSize = ecPieceSizeFor(255),
-    numEcPiecesPerSegment = 4104 / ecPieceSizeFor(255)
+    maxLookupAnchorAge = 24L,
+    ticketCutoff = 25,
+    ecPieceSize = ecPieceSizeFor(51),
+    numEcPiecesPerSegment = 4104 / ecPieceSizeFor(51)
   )
 
   /** Spec names accepted by `JAM_FUZZ_SPEC`, `--spec` and chain-spec files. */

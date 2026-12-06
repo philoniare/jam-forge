@@ -3,23 +3,23 @@ package io.forge.jam.core
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 
-/** The `fuzz` spec from davxy/jam-conformance#215 and the spec-name lookup. */
+/** The `fuzz` spec */
 class ChainConfigSpec extends AnyFunSuite with Matchers:
 
   private val fuzz = ChainConfig.FUZZ
   private val full = ChainConfig.FULL
 
-  test("fuzz spec: the nine parameters that differ from full (jam-conformance#215)") {
-    fuzz.coresCount shouldBe 85 // C
-    fuzz.epochLength shouldBe 60 // E
-    fuzz.contestDuration shouldBe 50 // Y
-    fuzz.ticketCutoff shouldBe 50 // Y
+  test("fuzz spec: the nine parameters that differ from full") {
+    fuzz.coresCount shouldBe 17 // C
+    fuzz.epochLength shouldBe 30 // E
+    fuzz.contestDuration shouldBe 25 // Y
+    fuzz.ticketCutoff shouldBe 25 // Y
     fuzz.rotationPeriod shouldBe 5 // R
     fuzz.maxTicketsPerExtrinsic shouldBe 4 // K
-    fuzz.maxBlockGas shouldBe 4_112_500_000L
+    fuzz.maxBlockGas shouldBe 799_000_000L
     fuzz.maxRefineGas shouldBe 5_875_000_000L
-    fuzz.preimageExpungePeriod shouldBe 900 // D
-    fuzz.maxLookupAnchorAge shouldBe 600L // L
+    fuzz.preimageExpungePeriod shouldBe 32 // D
+    fuzz.maxLookupAnchorAge shouldBe 24L // L
   }
 
   test("full gas limits are 10 ms, 50 ms, 5 s and 3.5 s on 4.7 GHz reference hardware") {
@@ -40,8 +40,8 @@ class ChainConfigSpec extends AnyFunSuite with Matchers:
       (20_000_000L, 1_000_000_000L, 10_000_000L, 50_000_000L)
   }
 
-  test("fuzz spec: G_T and G_R stay a quarter of full") {
-    fuzz.maxBlockGas * 4 shouldBe full.maxBlockGas
+  test("fuzz spec: G_T is exactly G_A * C and G_R stays a quarter of full") {
+    fuzz.maxBlockGas shouldBe fuzz.reportAccGas * fuzz.coresCount
     fuzz.maxRefineGas * 4 shouldBe full.maxRefineGas
   }
 
@@ -64,20 +64,20 @@ class ChainConfigSpec extends AnyFunSuite with Matchers:
     sameAsFull shouldBe full
   }
 
-  test("GP: fuzz genesis has V = 3C = 255 validators") {
+  test("GP: fuzz genesis has V = 3C = 51 validators") {
     fuzz.validatorCount shouldBe 3 * fuzz.coresCount
-    fuzz.validatorCount shouldBe 255
+    fuzz.validatorCount shouldBe 51
   }
 
-  test("GP: fuzz validator-set sizes are {6, 9, ..., 255} (GP 0.8.0 §safrole eq:valcount)") {
+  test("GP: fuzz validator-set sizes are {6, 9, ..., 51}") {
     val allowed = (0 to 300).filter(fuzz.isValidValidatorCount)
-    allowed shouldBe (6 to 255 by 3)
+    allowed shouldBe (6 to 51 by 3)
   }
 
-  test("GP: fuzz erasure-coding piece size follows V = 255 (GP 0.8.0 §erasure_coding)") {
-    // Largest d < 255/3 + 2 with W_G = 4104 divisible by 2d is 76, so pieces are 152 octets, 27 per segment.
-    fuzz.ecPieceSize shouldBe 152
-    fuzz.numEcPiecesPerSegment shouldBe 27
+  test("GP: fuzz erasure-coding piece size follows V = 51") {
+    // Largest d < 51/3 + 2 with W_G = 4104 divisible by 2d is 18, so pieces are 36 octets, 114 per segment.
+    fuzz.ecPieceSize shouldBe 36
+    fuzz.numEcPiecesPerSegment shouldBe 114
     full.ecPieceSize shouldBe ChainConfig.ecPieceSizeFor(full.validatorCount)
   }
 
