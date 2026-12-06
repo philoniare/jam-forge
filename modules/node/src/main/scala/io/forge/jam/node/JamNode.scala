@@ -70,8 +70,6 @@ final case class NodeTimings(
     dialTimeoutMillis: Long = JamNode.DialTimeoutMillis,
     /** How long the non-preferred side waits for the preferred initiator (JAMNP-S: about 5 s). */
     preferredInitiatorGraceMillis: Long = Connectivity.PreferredInitiatorGraceMillis,
-    /** How long an accepted connection waits for its initiator to open UP 0 before opening it itself. */
-    upZeroGraceMillis: Long = JamNode.UpZeroGraceMillis,
     /** GRANDPA's vote resend period; the voter steps four times per period. */
     grandpaGossipMillis: Long = GrandpaService.GossipMillis,
     /** How often GRANDPA looks at what its peers have finalized. */
@@ -673,7 +671,10 @@ final class JamNode(
     chain.onImported("credentials")((head, block) =>
       if block.extrinsic.guarantees.nonEmpty then
         pools.recordCredentials(block.header.parent, head.slot, block.extrinsic.guarantees)
-        exportIndex.record(block.extrinsic.guarantees)
+        exportIndex.record(
+          block.extrinsic.guarantees,
+          chain.stateViewAt(head.hash).fold(Nil)(_.validators.current.map(_.ed25519))
+        )
         chain.stateViewAt(block.header.parent).foreach { parent =>
           guarantorIndex.record(List(parent.validators.current, parent.validators.previous), block.extrinsic.guarantees)
         }
@@ -1280,9 +1281,6 @@ object JamNode:
 
   /** How long one QUIC dial may take before it is given up. */
   val DialTimeoutMillis: Long = 10_000L
-
-  /** How long an accepted connection may go without UP 0 before we open it. */
-  val UpZeroGraceMillis: Long = 3000L
 
   val ImplementationVersion: String = implementationVersion(BuildInfo.version, BuildInfo.gitSha)
 

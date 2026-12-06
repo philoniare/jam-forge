@@ -678,6 +678,32 @@ class GrandpaSpec extends AnyFunSuite with Matchers:
     val _ = b1
   }
 
+  test("we precommit only as far up the prevote GHOST as we have audited") {
+    val blocks = new Blocks
+    val b1 = blocks.add("b1", 1)
+    val b2 = blocks.add("b2", 2)
+    val b3 = blocks.add("b3", 3)
+    val set = VoterSet(0, blocks.vote(blocks.genesis), keys.map(_.ed25519Public))
+    val us = keys.head
+    val chain = new FakeChain(blocks)
+    chain.unaudited = Set(b2)
+    var now = 0L
+    val cast = mutable.ListBuffer.empty[VoteMessage]
+    val voter = new GrandpaVoter(chain, new GrandpaOutbound:
+      def broadcastVote(m: VoteMessage): Unit = cast += m
+      def broadcastCommit(round: Long, setId: Long, c: Commit): Unit = ()
+      def broadcastState(round: Long, setId: Long, slot: Long): Unit = ()
+    , set, Some(us), clock = () => now, gossipMillis = 1000L)
+    def ours(kind: Int): List[Hash] = cast.filter(_.message.kind == kind).map(_.message.signed.vote.hash).toList
+
+    keys.tail.foreach(k => voter.onVote(VoteMessage(1L, 0L, SignedMessage(Prevote, sign(Prevote, blocks.vote(b3), 1L, 0L, k)))))
+    now = 4000
+    voter.step()
+    voter.prevoteGhost(voter.roundState).map(_.hash) shouldBe Some(b3)
+    ours(Prevote) shouldBe List(b1)
+    ours(Precommit) shouldBe List(b1)
+  }
+
   private final class RoundTwo:
     val blocks = new Blocks
     val a1 = blocks.add("a1", 1)

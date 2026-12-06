@@ -40,6 +40,8 @@ class StateStore(config: ChainConfig = ChainConfig.TINY):
 
   private var newestParentageSlot: Long = Long.MinValue
 
+  private val postRoots: mutable.Map[Hash, Hash] = mutable.Map.empty
+
   // Stored hashes, least recently used first (stored or read; see `get`). Never more than a few entries.
   private val insertionOrder: mutable.ArrayBuffer[Hash] =
     mutable.ArrayBuffer.empty
@@ -72,11 +74,14 @@ class StateStore(config: ChainConfig = ChainConfig.TINY):
       headerHash: Hash,
       state: RawState,
       initialAncestry: List[AncestryItem],
-      genesisParent: Option[(Hash, Timeslot)] = None
+      genesisParent: Option[(Hash, Timeslot)] = None,
+      genesisParentPostRoot: Option[Hash] = None
   ): Unit =
     synchronized {
       clear()
       states.put(headerHash, CompletableFuture.completedFuture(state))
+      postRoots.put(headerHash, state.stateRoot)
+      for (parent, _) <- genesisParent; root <- genesisParentPostRoot do postRoots.put(parent, root)
       originalBlocks.add(headerHash)
       genesisParent.foreach { p =>
         parentage.put(headerHash, p)
@@ -113,11 +118,13 @@ class StateStore(config: ChainConfig = ChainConfig.TINY):
       headerHash: Hash,
       state: CompletableFuture[RawState],
       isOriginal: Boolean = true,
-      parent: Option[(Hash, Timeslot)] = None
+      parent: Option[(Hash, Timeslot)] = None,
+      postStateRoot: Option[Hash] = None
   ): Unit =
     synchronized {
       lastDeferred = state
       states.put(headerHash, state)
+      postStateRoot.foreach(postRoots.put(headerHash, _))
       if isOriginal then originalBlocks.add(headerHash)
       parent.foreach { p =>
         parentage.put(headerHash, p)
@@ -170,7 +177,10 @@ class StateStore(config: ChainConfig = ChainConfig.TINY):
         val stale = parentage.iterator.collect {
           case (h, (_, slot)) if slotOf(slot) < minKeep => h
         }.toList
-        stale.foreach(parentage.remove)
+        stale.foreach { h =>
+          parentage.remove(h)
+          postRoots.remove(h)
+        }
 
   /** Retrieve state by header hash, and count it as used: an import reads its parent's state here, so a parent
     * with many accepted children stays while they are being imported.
@@ -206,6 +216,11 @@ class StateStore(config: ChainConfig = ChainConfig.TINY):
   def isOriginalBlock(headerHash: Hash): Boolean =
     synchronized {
       originalBlocks.contains(headerHash)
+    }
+
+  def postStateRootOf(headerHash: Hash): Option[Hash] =
+    synchronized {
+      postRoots.get(headerHash)
     }
 
   /** Derive the ancestry for a block whose parent is `parentHash`, per-chain.
@@ -256,6 +271,7 @@ class StateStore(config: ChainConfig = ChainConfig.TINY):
       states.clear()
       originalBlocks.clear()
       parentage.clear()
+      postRoots.clear()
       newestParentageSlot = Long.MinValue
       insertionOrder.clear()
       ancestry = List.empty

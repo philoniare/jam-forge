@@ -319,6 +319,51 @@ class ForkChoiceSpec extends AnyFunSuite with Matchers with NodeFixture:
       cleanup(dirB)
   }
 
+  test("no further block at an equivocated slot becomes best: neither one sent again nor a third") {
+    val genesis = loadGenesis().getOrElse(
+      cancel("dev genesis (jamtestvectors/traces/fuzzy/genesis.json) not available")
+    )
+    val spec = devSpec("equivocation-third", genesis)
+    val dirs = List("a", "b", "c").map(n => tempDir(s"jam-equiv-third-$n"))
+    val nodes = dirs.map(d => new JamNode(spec, NodeConfig(dataDir = d, slotTicking = false)))
+    try
+      nodes.foreach(_.chain.initializeOrRestore(spec))
+      val List(nodeA, nodeB, nodeC) = nodes
+      nodeA.enableAuthoring(devKeys)
+      val block1Bytes = nodeA.chain.encodeBlock(new BlockAuthor(nodeA.chain, devKeys).tryAuthor(1).getOrElse(fail("author 1")))
+      nodes.foreach(_.chain.importBlock(block1Bytes).isRight shouldBe true)
+      val head1 = nodeA.chain.best.hash
+
+      nodeA.authorSlot(2).isDefined shouldBe true
+      val a2 = nodeA.chain.best.hash
+      val b2 = nodeB.chain.encodeBlock(new BlockAuthor(nodeB.chain, devKeys).tryAuthor(2).getOrElse(fail("author 2'")))
+      val included = nodeA.chain.block(a2).getOrElse(fail("block 2")).extrinsic.tickets.size
+      included should be > 0
+      val firstTickets = nodeA.pools.takeTickets(
+        0L,
+        nodeC.chain.stateView().entropy.pool(2),
+        Set.empty,
+        included,
+        spec.config.epochLength
+      )
+      firstTickets.size shouldBe included
+      nodeA.pools.removeTickets(firstTickets.map(_._1))
+      val c2Block = new BlockAuthor(nodeC.chain, devKeys, nodeA.pools).tryAuthor(2).getOrElse(fail("author 2''"))
+      c2Block.extrinsic.tickets.size should be > 0
+      val c2 = nodeC.chain.encodeBlock(c2Block)
+      Set(a2, nodeB.chain.headerHashOf(nodeB.chain.decodeBlock(b2).toOption.get), nodeC.chain.headerHashOf(c2Block)).size shouldBe 3
+
+      nodeA.chain.importBlock(b2).isLeft shouldBe true
+      nodeA.chain.best.hash shouldBe head1
+      nodeA.chain.importBlock(b2)
+      nodeA.chain.best.hash shouldBe head1
+      nodeA.chain.importBlock(c2)
+      nodeA.chain.best.hash shouldBe head1
+    finally
+      nodes.foreach(_.shutdownStorageOnly())
+      dirs.foreach(cleanup)
+  }
+
   test("depth finality waits for a quorum of peers holding the target, advances the finalized head and blocks reorgs below it") {
     val genesis = loadGenesis().getOrElse(
       cancel("dev genesis (jamtestvectors/traces/fuzzy/genesis.json) not available")

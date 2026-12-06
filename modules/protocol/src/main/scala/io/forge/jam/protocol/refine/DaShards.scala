@@ -101,24 +101,25 @@ object DaShards:
   def buildAll(
       bundleBytes: Array[Byte],
       exportedSegments: IndexedSeq[Array[Byte]],
-      config: ChainConfig
+      erasureShards: Int
   ): Either[String, IndexedSeq[ValidatorShards]] =
     val bundleData = if bundleBytes.isEmpty then Array[Byte](0) else bundleBytes
+    val pieceSize = ChainConfig.ecPieceSizeFor(erasureShards)
     for
       bundleChunks <- ErasureCoding
-        .chunk(bundleData, config.ecPieceSize, config.validatorCount)
+        .chunk(bundleData, pieceSize, erasureShards)
         .left
         .map(e => s"bundle erasure coding failed: ${e.getMessage}")
-      segmentColumns <- chunkSegments(exportedSegments, config)
+      segmentColumns <- chunkSegments(exportedSegments, pieceSize, erasureShards)
     yield
       val leaves: IndexedSeq[Array[Byte]] =
-        (0 until config.validatorCount).map { v =>
+        (0 until erasureShards).map { v =>
           BinaryMerkle.blake2b(bundleChunks(v)) ++
             BinaryMerkle.merklizeWB(segmentColumns(v))
         }
       // One tree for all the justifications: a trace per validator would rehash the whole tree each time.
       val tree = BinaryMerkle.Tree(leaves)
-      (0 until config.validatorCount).map { v =>
+      (0 until erasureShards).map { v =>
         ValidatorShards(
           shardIndex = v,
           bundleShard = bundleChunks(v),
@@ -196,13 +197,14 @@ object DaShards:
     */
   private def chunkSegments(
       exportedSegments: IndexedSeq[Array[Byte]],
-      config: ChainConfig
+      pieceSize: Int,
+      shardCount: Int
   ): Either[String, IndexedSeq[IndexedSeq[Array[Byte]]]] =
     val all = exportedSegments ++ AvailabilitySpecifier.pagedProofs(exportedSegments)
-    if all.isEmpty then Right(IndexedSeq.fill(config.validatorCount)(IndexedSeq.empty))
+    if all.isEmpty then Right(IndexedSeq.fill(shardCount)(IndexedSeq.empty))
     else
       ErasureCoding
-        .chunkSegments(all, config.ecPieceSize, config.validatorCount)
+        .chunkSegments(all, pieceSize, shardCount)
         .left
         .map(e => s"segment erasure coding failed: ${e.getMessage}")
-        .map(shards => (0 until config.validatorCount).map(shards.column))
+        .map(shards => (0 until shardCount).map(shards.column))

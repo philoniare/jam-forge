@@ -24,3 +24,21 @@ class FullJamStateCodecsSpec extends AnyFlatSpec with Matchers:
     a[CodecDecodingException] should be thrownBy
       FullJamStateCodecs.decodeLastAccumulationOutputs(withTrailing)
   }
+
+  "The service account codec" should "write a leading 0 octet and refuse any other" in {
+    val info = io.forge.jam.core.types.service.ServiceInfo(
+      version = 7,
+      codeHash = io.forge.jam.core.primitives.Hash(Array.fill(32)(0x11.toByte)),
+      balance = 1000L,
+      minItemGas = 10L,
+      minMemoGas = 20L,
+      bytesUsed = 30L,
+      items = 2
+    )
+    val codec = FullJamStateCodecs.serviceInfoCodec
+    val encoded = codec.encode(info)
+    encoded.length shouldBe io.forge.jam.core.types.service.ServiceInfo.Size
+    encoded(0) shouldBe 0.toByte
+    codec.decode(encoded) shouldBe Right(info.copy(version = 0))
+    codec.decode(encoded.updated(0, 1.toByte)).isLeft shouldBe true
+  }

@@ -49,6 +49,8 @@ final class CoresRef(private val s: TrieBackedJamState):
   def reports: List[Option[AvailabilityAssignment]] = s.coreReports
   def reports_=(v: List[Option[AvailabilityAssignment]]): Unit = s.coreReports = v
 
+  def priorReports: List[Option[AvailabilityAssignment]] = s.priorCoreReports
+
   def statistics: List[CoreStatisticsRecord] = s.coreStatistics
   def statistics_=(v: List[CoreStatisticsRecord]): Unit = s.coreStatistics = v
 

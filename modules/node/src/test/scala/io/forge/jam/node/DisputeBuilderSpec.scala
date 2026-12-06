@@ -91,6 +91,18 @@ class DisputeBuilderSpec extends AnyFunSuite with Matchers:
     accepted(DisputeBuilder.build(Seq(Evidence(target, epoch - 1, good, Nil)), state, config)) shouldBe true
   }
 
+  test("judgments of one report from two epochs are counted per epoch, each against its own set") {
+    val lambdaState = state.copy(lambda = kappa.reverse)
+    def judgePrev(i: Int, valid: Boolean) = judge(5 - i, valid).copy(validatorIndex = i)
+    val evidence = Seq(
+      Evidence(target, epoch, Seq(judge(0, false)), Nil),
+      Evidence(target, epoch - 1, (0 until 5).map(judgePrev(_, false)), Nil)
+    )
+    val b = DisputeBuilder.build(evidence, lambdaState, config)
+    b.dispute.verdicts.map(v => (v.age.toLong, v.votes.count(!_.vote))) shouldBe List((epoch - 1, 5))
+    DisputeTransition.stfInternal(DisputeInput(b.dispute), lambdaState, config)._2.isRight shouldBe true
+  }
+
   test("several reports: verdicts sorted by target, offenders unique and sorted, the STF accepts the whole") {
     val targets = (0 until 4).map(i => Hashing.blake2b256(s"r$i".getBytes("UTF-8")))
     val evidence = targets.map(t => Evidence(t, epoch, (0 until 5).map(judge(_, false, t)), Seq(guarantor(0, t), guarantor(1, t))))

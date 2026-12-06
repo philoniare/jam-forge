@@ -242,6 +242,8 @@ final class TrieBackedJamState(
   private[state] def coreReports_=(v: List[Option[AvailabilityAssignment]]): Unit =
     reportsCell.set(v)
 
+  private[state] def priorCoreReports: List[Option[AvailabilityAssignment]] = reportsCell.prior
+
   private[state] def coreStatistics: List[CoreStatisticsRecord] =
     if !_activityStatsLoaded then loadActivityStats()
     _coreStatistics
@@ -789,12 +791,22 @@ private[state] final class StateCell[A](val prefix: Byte, read: => A, write: A =
   private var value: A = uninitialized
   private var loaded = false
   private var changed = false
+  private var priorValue: A = uninitialized
+  private var priorKnown = false
 
   def get: A =
     if !loaded then
       value = read
       loaded = true
+      priorValue = value
+      priorKnown = true
     value
+
+  def prior: A =
+    if !priorKnown then
+      priorValue = if loaded && !changed then value else read
+      priorKnown = true
+    priorValue
 
   def set(v: A): Unit =
     if !loaded || value != v then

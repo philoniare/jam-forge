@@ -493,7 +493,7 @@ class BundleServingSpec extends AnyFunSuite with Matchers with NodeFixture:
     val tiny = ChainConfig.TINY
     val exported = (0 until 5).map(i => Array.fill[Byte](io.forge.jam.core.constants.Csegmentsize.toInt)((i * 7 + 1).toByte))
     val bundle = Array.tabulate[Byte](5000)(i => (i * 13).toByte)
-    val all = io.forge.jam.protocol.refine.DaShards.buildAll(bundle, exported, tiny).fold(e => fail(e), identity)
+    val all = io.forge.jam.protocol.refine.DaShards.buildAll(bundle, exported, tiny.validatorCount).fold(e => fail(e), identity)
     val erasureRoot = Hash(io.forge.jam.core.merkle.BinaryMerkle.Tree(all.map(_.leaf)).root)
     val segmentsRoot = io.forge.jam.protocol.refine.AvailabilitySpecifier.segmentsRoot(exported)
 
@@ -742,7 +742,12 @@ class BundleServingSpec extends AnyFunSuite with Matchers with NodeFixture:
   // ===========================================================================
   // CE 146 — work-package bundle submission (accept from builders)
   // ===========================================================================
-  test("CE146: a malformed msg1 (bad compact-length prefix) does not crash the handler and still gets FIN") {
+  private def closedBothWays(stream: io.forge.jam.network.JamnpStream): Boolean =
+    val deadline = System.currentTimeMillis() + 5000
+    while stream.isOpen && System.currentTimeMillis() < deadline do Thread.sleep(10)
+    !stream.isOpen
+
+  test("CE146: a malformed msg1 (bad compact-length prefix) does not crash the handler and is refused with a reset") {
     val (guarantor, _, dir) = newGuarantor()
 
     val serverNode = new JamnpNode(NodeIdentity.generate(), config)
@@ -769,9 +774,9 @@ class BundleServingSpec extends AnyFunSuite with Matchers with NodeFixture:
       stream.send(Array.emptyByteArray) // msg3 (extrinsics)
       stream.send(Array.emptyByteArray) // msg4 (segments)
       stream.send(Array.emptyByteArray) // msg5 (proofs)
-      stream.finish()
 
       await(closed) shouldBe true
+      closedBothWays(stream) shouldBe true
       responses.poll(500, TimeUnit.MILLISECONDS) shouldBe null
     finally
       clientNode.shutdown()
@@ -779,7 +784,7 @@ class BundleServingSpec extends AnyFunSuite with Matchers with NodeFixture:
       cleanup(dir)
   }
 
-  test("CE146: a msg4 whose length isn't a multiple of Csegmentsize does not crash the handler and still gets FIN") {
+  test("CE146: a msg4 whose length isn't a multiple of Csegmentsize does not crash the handler and is refused with a reset") {
     val (guarantor, _, dir) = newGuarantor()
 
     val serverNode = new JamnpNode(NodeIdentity.generate(), config)
@@ -803,9 +808,9 @@ class BundleServingSpec extends AnyFunSuite with Matchers with NodeFixture:
       stream.send(Array.emptyByteArray) // msg3 (extrinsics)
       stream.send(Array.fill[Byte](100)(0)) // msg4: 100 bytes, not a multiple of 4104
       stream.send(Array.emptyByteArray) // msg5 (proofs)
-      stream.finish()
 
       await(closed) shouldBe true
+      closedBothWays(stream) shouldBe true
       responses.poll(500, TimeUnit.MILLISECONDS) shouldBe null
     finally
       clientNode.shutdown()
@@ -834,6 +839,7 @@ class BundleServingSpec extends AnyFunSuite with Matchers with NodeFixture:
       stream.send(Array.fill[Byte](200)(0))
 
       await(closed) shouldBe true
+      closedBothWays(stream) shouldBe true
       responses.poll(500, TimeUnit.MILLISECONDS) shouldBe null
     finally
       clientNode.shutdown()

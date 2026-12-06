@@ -213,7 +213,8 @@ class ProtocolHandler(
       headerHash,
       RawState(stateRoot, init.keyvals),
       init.ancestry,
-      Some((init.header.parent, init.header.slot))
+      Some((init.header.parent, init.header.slot)),
+      Some(init.header.parentStateRoot)
     )
 
     logger.logInfo(s"Initialize: stored state with root ${stateRoot.toHex.take(16)}...")

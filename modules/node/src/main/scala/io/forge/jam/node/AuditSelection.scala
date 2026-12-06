@@ -44,7 +44,7 @@ object AuditSelection:
       validatorCount: Int,
       ourTranche: Int = Int.MaxValue
   ): (Int, Boolean) =
-    if 3 * positive.size >= validatorCount then (0, true)
+    if moreThanTwoThirds(positive, validatorCount) then (0, true)
     else
       var n = 0
       var a = a0
@@ -66,6 +66,17 @@ object AuditSelection:
           a = next.head
           e = next.tail
       result.get
+
+  def reportAudited(
+      positive: scala.collection.Set[Int],
+      negative: scala.collection.Set[Int],
+      validatorCount: Int,
+      requiredJudgedValid: => Boolean
+  ): Boolean =
+    moreThanTwoThirds(positive, validatorCount) || (negative.isEmpty && requiredJudgedValid)
+
+  private def moreThanTwoThirds(judges: scala.collection.Set[Int], validatorCount: Int): Boolean =
+    3 * judges.size > 2 * validatorCount
 
   /** A block whose accumulated report at least a third of validators judge invalid is disregarded. */
   def disregards(negative: scala.collection.Set[Int], validatorCount: Int): Boolean = 3 * negative.size >= validatorCount

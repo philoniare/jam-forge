@@ -330,10 +330,13 @@ class SideBranchFloodSpec extends AnyFunSuite with Matchers with NodeFixture:
       // --- 2. The wall clock bounds the slot of an honest side block ----------------------------------------------
       @volatile var now = 2L
       chainA.useWallClock(() => now)
-      chainA.importBlock(b4Bytes).left.toOption.get shouldBe a[ChainError.SideBranchRefused] // slot 4 > 2 + tolerance
+      chainA.importBlock(b4Bytes).left.toOption.get shouldBe a[ChainError.SideBranchRefused]
       chainA.hasBlock(chainA.headerHashOf(b4)) shouldBe false
       now = 3L
-      chainA.importBlock(b4Bytes).left.toOption.get shouldBe a[ChainError.StoredOnSideBranch] // within tolerance
+      chainA.importBlock(b4Bytes).left.toOption.get shouldBe a[ChainError.SideBranchRefused]
+      chainA.hasBlock(chainA.headerHashOf(b4)) shouldBe false
+      now = 4L
+      chainA.importBlock(b4Bytes).left.toOption.get shouldBe a[ChainError.StoredOnSideBranch]
       now = 1L << 30
       val hash4 = chainA.headerHashOf(b4)
       chainA.hasBlock(hash4) shouldBe true

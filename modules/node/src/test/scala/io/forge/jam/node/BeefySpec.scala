@@ -20,8 +20,8 @@ class BeefySpec extends AnyFunSuite with Matchers with NodeFixture:
   private val peak = Hashing.blake2b256("peak".getBytes("UTF-8"))
   private val block = Hashing.blake2b256("block".getBytes("UTF-8"))
 
-  test("BEEFY signs $jam_beefy ++ super-peak with the 144-byte BLS key") {
-    payload(peak).toSeq shouldBe ("$jam_beefy".getBytes("US-ASCII") ++ peak.bytes).toSeq
+  test("BEEFY signs X_beefy ++ super-peak with the 144-byte BLS key") {
+    payload(peak).toSeq shouldBe ("jam_beefy".getBytes("US-ASCII") ++ peak.bytes).toSeq
     devKeys.foreach(_.blsPublic.length shouldBe 144)
     devKeys.map(_.blsPublic.toSeq).distinct.size shouldBe 6
     val c = BeefyMessages.sign(block, 7, 2, peak, devKeys(2))

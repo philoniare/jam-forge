@@ -35,32 +35,10 @@ object ServiceCode:
     modules.storedBySource(codeHash, ModuleCache.Source.of(storedHash.bytes.toArray))
 
   def extractCodeBlob(preimage: Array[Byte]): Option[Array[Byte]] =
-    if preimage.isEmpty then return None
-
-    val firstByte = preimage(0).toInt & 0xff
-    if firstByte == 0 then return Some(preimage.drop(1))
-
-    val inverted = (~firstByte) & 0xff
-    var byteLength = 0
-    var i = 0
-    while i < 8 && (inverted & (0x80 >> i)) == 0 do
-      byteLength += 1
-      i += 1
-
-    if preimage.length < 1 + byteLength then return None
-
-    var res: Long = 0
-    i = 0
-    while i < byteLength do
-      res = res | ((preimage(1 + i).toLong & 0xff) << (8 * i))
-      i += 1
-
-    val mask = (1 << (8 - byteLength)) - 1
-    val topBits = firstByte & mask
-    val metaLength: Long = res + (topBits.toLong << (8 * byteLength))
-    val metaLengthSize = 1 + byteLength
-    if metaLength < 0 || metaLength > preimage.length - metaLengthSize then return None
-    Some(preimage.drop(metaLengthSize + metaLength.toInt))
+    Deblob.readCanonicalVarint(preimage, 0).flatMap { (metaLength, next) =>
+      if java.lang.Long.compareUnsigned(metaLength, (preimage.length - next).toLong) > 0 then None
+      else Some(preimage.drop(next + metaLength.toInt))
+    }
 
   /** Parse an extracted code blob into a ProgramBlob. */
   def parseBlob(code: Array[Byte]): Option[ProgramBlob] = parseJamFormat(code)

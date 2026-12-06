@@ -42,8 +42,7 @@ object ChainManager:
   /** Their total encoded size: the disk an attacker can make the node hold until finality passes. */
   val MaxUnverifiedBytes: Long = 1L << 30
 
-  /** Slots a side-branch block may be ahead of the wall clock (clock skew between author and this node). */
-  val FutureSlotTolerance: Long = 1L
+  val FutureSlotTolerance: Long = 0L
 
   /** Blocks of one slot executed off the best chain as they arrive; a further one is stored unexecuted. */
   val MaxExecutedPerSlot: Int = 2
@@ -1307,7 +1306,7 @@ final class ChainManager(
         else if meta.invalid(hash) then
           Left(if meta.disregarded(hash) then ChainError.Disregarded else ChainError.PreviouslyInvalid)
         else if !ready.bodyMatches then Left(ChainError.BodyMismatch)
-        else if parent == bestHead.hash then
+        else if parent == bestHead.hash && !meta.equivocated(block.header.slot.toLong) then
           // The same clock check side-branch blocks get: a block ahead of our clock is not executed, and nothing
           // is recorded against it.
           val slot = block.header.slot.toLong

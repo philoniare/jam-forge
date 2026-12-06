@@ -160,7 +160,13 @@ class ConformanceTestRunner(
     val headerHash = Hashing.blake2b256(headerBytes)
     val stateRoot = StateMerklization.stateMerklize(init.keyvals)
     val rawState = RawState(stateRoot, init.keyvals)
-    stateStore.initialize(headerHash, rawState, init.ancestry)
+    stateStore.initialize(
+      headerHash,
+      rawState,
+      init.ancestry,
+      Some((init.header.parent, init.header.slot)),
+      Some(init.header.parentStateRoot)
+    )
 
     ProtocolMessage.StateRootMsg(StateRoot(stateRoot))
 

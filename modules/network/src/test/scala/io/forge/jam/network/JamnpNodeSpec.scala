@@ -366,7 +366,7 @@ class JamnpNodeSpec extends AnyFunSuite with Matchers:
       fewSlots.shutdown()
   }
 
-  test("a builder connection is served only the streams a builder submits work on; others are reset") {
+  test("JAMNP-S: a /builder connection is served every stream kind; the suffix only asks for a builder slot") {
     val serverNode = new JamnpNode(NodeIdentity.generate(), config)
     val builderNode = new JamnpNode(NodeIdentity.generate(), config.copy(builder = true))
     val plainNode = new JamnpNode(NodeIdentity.generate(), config)
@@ -394,7 +394,7 @@ class JamnpNodeSpec extends AnyFunSuite with Matchers:
       val builder = builderNode.connect(address).get(10, TimeUnit.SECONDS)
       ask(builder, StreamKind.WorkPackageSubmission) shouldBe Some("hello")
       ask(builder, StreamKind.WorkPackageBundleSubmission) shouldBe Some("hello")
-      ask(builder, StreamKind.BlockRequest) shouldBe None
+      ask(builder, StreamKind.BlockRequest) shouldBe Some("hello")
       ask(plainNode.connect(address).get(10, TimeUnit.SECONDS), StreamKind.BlockRequest) shouldBe Some("hello")
     finally
       builderNode.shutdown()

@@ -10,7 +10,8 @@ final class LazyAccounts private (source: AccountSource, changes: Map[Long, Opti
     extends AbstractMap[Long, ServiceAccount]:
 
   override def get(id: Long): Option[ServiceAccount] =
-    changes.get(id) match
+    if (id >>> 32) != 0L then None
+    else changes.get(id) match
       case Some(change) => change
       case None         => source.account(id)
 

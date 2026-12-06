@@ -63,7 +63,7 @@ object Deblob:
         .filter(blob => isValidCode(blob) && isValidEntry(blob, entry))
 
   /** E⁻¹ for a general natural, rejecting non-shortest encodings (E is a function, so only its image decodes). */
-  private def readCanonicalVarint(data: Array[Byte], offset: Int): Option[(Long, Int)] =
+  def readCanonicalVarint(data: Array[Byte], offset: Int): Option[(Long, Int)] =
     ProgramBlob.readJamFormatVarint(data, offset).filter { case (value, next) =>
       val l = next - offset - 1
       if l == 0 then true

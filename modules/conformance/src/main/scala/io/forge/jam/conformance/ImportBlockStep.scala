@@ -30,7 +30,7 @@ object ImportBlockStep:
         // from its parent, so fork mutations do not pollute a shared
         // global ancestry list (header.tex eq:ancestors).
         val ancestry = stateStore.ancestryFor(parentHash).map(a =>
-          AncestorHeader(a.slot.toLong & 0xffffffffL, a.headerHash)
+          AncestorHeader(a.slot.toLong & 0xffffffffL, a.headerHash, stateStore.postStateRootOf(a.headerHash))
         )
         blockImporter.importBlock(block, parentState, ancestry) match
           case ImportResult.Success(postStateRoot, headerHash) =>
@@ -42,7 +42,8 @@ object ImportBlockStep:
               headerHash,
               postState,
               isOriginal,
-              Some((parentHash, block.header.slot))
+              Some((parentHash, block.header.slot)),
+              Some(postStateRoot)
             )
             Right(postStateRoot)
 

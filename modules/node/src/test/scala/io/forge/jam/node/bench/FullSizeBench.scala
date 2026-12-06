@@ -190,9 +190,9 @@ object FullSizeBench:
     if indexed.exists(_ == 0) then throw new IllegalStateException("a report has no guarantors in the index")
 
     val bundle = Array.tabulate[Byte](20000)(i => (i * 31 + 7).toByte)
-    val root = AvailabilitySpecifier.build(Hashing.blake2b256(bundle), bundle, IndexedSeq.empty, config)
+    val root = AvailabilitySpecifier.build(Hashing.blake2b256(bundle), bundle, IndexedSeq.empty, config.validatorCount)
       .fold(e => throw new IllegalStateException(e), _.erasureRoot)
-    val shards = DaShards.buildAll(bundle, IndexedSeq.empty, config).fold(e => throw new IllegalStateException(e), identity)
+    val shards = DaShards.buildAll(bundle, IndexedSeq.empty, config.validatorCount).fold(e => throw new IllegalStateException(e), identity)
     val model = guarantees.last
     val guarantee = model.copy(report = model.report.copy(packageSpec = model.report.packageSpec.copy(erasureRoot = root)))
     val validators = node.chain.stateView().validators

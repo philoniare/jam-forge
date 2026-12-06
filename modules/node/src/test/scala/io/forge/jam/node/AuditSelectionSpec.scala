@@ -52,12 +52,25 @@ class AuditSelectionSpec extends AnyFunSuite with Matchers:
     lastTranche(30, ann(Map(0 -> Map(1 -> 30L, 2 -> 28L), 1 -> Map(4 -> 9L))), Set(4), v) shouldBe (6, false)
   }
 
-  test("with positive judgments from at least a third of the validators only tranche 0 is required, settled") {
+  test("with positive judgments from more than two-thirds of the validators only tranche 0 is required, settled") {
     val noShows: Int => Map[Int, Long] = n => if n == 0 then Map(1 -> 60L, 2 -> 60L) else Map.empty
-    lastTranche(60, noShows, Set(3, 4), 6) shouldBe (0, true)
-    lastTranche(60, noShows, Set(3), 6) shouldBe (42, false)
-    lastTranche(0, _ => Map.empty, Set.tabulate(341)(identity), 1023) shouldBe (0, true)
-    lastTranche(0, _ => Map.empty, Set.tabulate(340)(identity), 1023) shouldBe (0, false)
+    lastTranche(60, noShows, Set(0, 3, 4, 5, 1), 6) shouldBe (0, true)
+    lastTranche(60, noShows, Set(0, 3, 4, 5), 6) shouldBe (42, false)
+    lastTranche(60, noShows, Set(3, 4), 6) shouldBe (42, false)
+    lastTranche(0, _ => Map.empty, Set.tabulate(683)(identity), 1023) shouldBe (0, true)
+    lastTranche(0, _ => Map.empty, Set.tabulate(682)(identity), 1023) shouldBe (0, false)
+  }
+
+  test("U(w): no negative judgment and A_n(w) in J_T, or more than two-thirds of the validators in J_T") {
+    reportAudited(Set(1), Set.empty, 6, requiredJudgedValid = true) shouldBe true
+    reportAudited(Set(1), Set(4), 6, requiredJudgedValid = true) shouldBe false
+    reportAudited(Set(1, 2, 3), Set.empty, 6, requiredJudgedValid = false) shouldBe false
+    reportAudited(Set(0, 1, 2, 3), Set.empty, 6, requiredJudgedValid = false) shouldBe false
+    reportAudited(Set(0, 1, 2, 3, 5), Set.empty, 6, requiredJudgedValid = false) shouldBe true
+    reportAudited(Set(0, 1, 2, 3, 5), Set(4), 6, requiredJudgedValid = false) shouldBe true
+    reportAudited(Set(0, 1, 2, 3), Set(4), 6, requiredJudgedValid = true) shouldBe false
+    reportAudited(Set.tabulate(682)(identity), Set.empty, 1023, requiredJudgedValid = false) shouldBe false
+    reportAudited(Set.tabulate(683)(identity), Set(1000), 1023, requiredJudgedValid = false) shouldBe true
   }
 
   test("a third of the validators judging a report invalid disregards its block") {

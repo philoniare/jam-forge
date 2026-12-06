@@ -141,6 +141,15 @@ class RoleStateRestartSpec extends AnyFunSuite with Matchers:
     after.bundleLength(h("erasure-plain")) shouldBe Some(77)
   }
 
+  test("the validator set an exporting report's shards went to is still known after a restart") {
+    val store = new InMemoryRoleStore
+    val set = (0 until 6).map(i => io.forge.jam.core.primitives.Ed25519PublicKey(h(s"key-$i").bytes))
+    new ExportIndex(store = store).record(List(guarantee("held", exports = 2)), set)
+    val after = new ExportIndex(store = store)
+    val entry = after.get(h("exports-held")).getOrElse(fail("entry lost"))
+    after.holders(entry) shouldBe Some(set)
+  }
+
   test("after a restart the export index still lets its oldest entries go first, for good") {
     val store = new InMemoryRoleStore
     def g(n: Int) = guarantee(s"g$n", exports = 1, length = n)

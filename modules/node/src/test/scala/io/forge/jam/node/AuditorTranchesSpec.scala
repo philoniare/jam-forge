@@ -323,15 +323,38 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
     }
   }
 
-  test("a block nobody announces is never audited by tranche age alone; a third judging positively audits it") {
+  test("a block nobody announces is never audited by tranche age alone; more than two-thirds judging positively audits it") {
     withAuditor { f =>
       f.track()
       f.at(60); f.settle()
       f.audited shouldBe false
-      f.judge(2); f.drain()
+      List(0, 2, 3, 4).foreach(v => f.judge(v))
+      f.drain()
       f.audited shouldBe false
-      f.judge(3); f.drain()
+      f.judge(5); f.drain()
       f.audited shouldBe true
+      f.auditor.auditedStateConsistent shouldBe true
+    }
+  }
+
+  test("U(w): our own positive judgment alone does not audit a report another required auditor has not judged") {
+    withOwnJudgment() { f =>
+      f.announce0(2) shouldBe true
+      f.at(5); f.settle()
+      f.auditor.announcersOf(f.report, 0) shouldBe Set(1, 2)
+      f.audited shouldBe false
+      f.judge(2); f.drain()
+      f.audited shouldBe true
+      f.auditor.auditedStateConsistent shouldBe true
+    }
+  }
+
+  test("U(w): our own positive judgment alone does not audit a report someone judged invalid") {
+    withOwnJudgment() { f =>
+      f.at(5); f.settle()
+      f.audited shouldBe true
+      f.judge(4, valid = false); f.drain()
+      f.audited shouldBe false
       f.auditor.auditedStateConsistent shouldBe true
     }
   }
@@ -368,7 +391,10 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       f.at(5); f.settle()
       f.audited shouldBe false
       f.auditor.auditedStateConsistent shouldBe true
-      f.judge(2)
+      List(0, 2, 3).foreach(v => f.judge(v))
+      f.drain()
+      f.audited shouldBe false
+      f.judge(4)
       f.drain()
       f.audited shouldBe true
       f.auditor.auditedStateConsistent shouldBe true
@@ -621,6 +647,32 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       (0 until 10).foreach(_ => f.settle())
       peer.judgments.size shouldBe 0
       f.pools.judgmentsFor(f.report) shouldBe Map(1 -> false)
+    }
+  }
+
+  test("our negative judgment held for want of the guarantee is published once a peer's judgment brings it") {
+    withOwnNegativeJudgment(included = false) { f =>
+      val peer = f.connect(devKeys(2))
+      eventually("our announcement")(peer.announcements.size == 1)
+      (0 until 5).foreach(_ => f.settle())
+      peer.judgments.size shouldBe 0
+      val guarantee = f.signedGuarantee(Seq(2, 5))
+      f.publish(devKeys(3), f.negative(4, guarantee))
+      val ours = f.negative(1, guarantee)
+      eventually("our judgment with the guarantee it brought") {
+        peer.judgments.toArray.exists(_.asInstanceOf[Array[Byte]].sameElements(ours))
+      }
+    }
+  }
+
+  test("our negative judgment held for want of the guarantee is published once the report's inclusion is recorded") {
+    withOwnNegativeJudgment(included = false) { f =>
+      val peer = f.connect(devKeys(2))
+      eventually("our announcement")(peer.announcements.size == 1)
+      (0 until 5).foreach(_ => f.settle())
+      peer.judgments.size shouldBe 0
+      f.include()
+      eventually("our judgment")(peer.judgments.toArray.exists(_.asInstanceOf[Array[Byte]].sameElements(f.negative(1))))
     }
   }
 

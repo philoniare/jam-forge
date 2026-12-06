@@ -45,20 +45,21 @@ object AvailabilitySpecifier:
       packageHash: Hash,
       bundle: Array[Byte],
       exportedSegments: IndexedSeq[Array[Byte]],
-      config: ChainConfig
+      erasureShards: Int
   ): Either[String, PackageSpec] =
+    val pieceSize = ChainConfig.ecPieceSizeFor(erasureShards)
     for
-      bClub <- bundleChunkHashes(bundle, config)
-      sClub <- segmentChunkRoots(exportedSegments, config)
+      bClub <- bundleChunkHashes(bundle, pieceSize, erasureShards)
+      sClub <- segmentChunkRoots(exportedSegments, pieceSize, erasureShards)
     yield
       val leaves: IndexedSeq[Array[Byte]] =
-        (0 until config.validatorCount).map(i => bClub(i) ++ sClub(i))
+        (0 until erasureShards).map(i => bClub(i) ++ sClub(i))
       val erasureRoot = Hash(BinaryMerkle.merklizeWB(leaves))
       PackageSpec(
         hash = packageHash,
         length = UInt(bundle.length),
         erasureRoot = erasureRoot,
-        erasureShards = UShort(config.validatorCount),
+        erasureShards = UShort(erasureShards),
         exportsRoot = segmentsRoot(exportedSegments),
         exportsCount = UShort(exportedSegments.length)
       )
@@ -66,28 +67,30 @@ object AvailabilitySpecifier:
   /** hash of each validator's erasure chunk of the (zero-padded) bundle. */
   private def bundleChunkHashes(
       bundle: Array[Byte],
-      config: ChainConfig
+      pieceSize: Int,
+      shards: Int
   ): Either[String, IndexedSeq[Array[Byte]]] =
-    // chunk() zero-pads to k·ecPieceSize internally and yields
-    // validatorCount shards of 2k bytes each.
+    // chunk() zero-pads to k·pieceSize internally and yields
+    // `shards` shards of 2k bytes each.
     val data = if bundle.isEmpty then Array[Byte](0) else bundle
     ErasureCoding
-      .chunk(data, config.ecPieceSize, config.validatorCount)
+      .chunk(data, pieceSize, shards)
       .left
       .map(e => s"bundle erasure coding failed: ${e.getMessage}")
-      .map(shards => shards.toIndexedSeq.map(BinaryMerkle.blake2b))
+      .map(chunks => chunks.toIndexedSeq.map(BinaryMerkle.blake2b))
 
   private def segmentChunkRoots(
       exportedSegments: IndexedSeq[Array[Byte]],
-      config: ChainConfig
+      pieceSize: Int,
+      shards: Int
   ): Either[String, IndexedSeq[Array[Byte]]] =
     val all = exportedSegments ++ pagedProofs(exportedSegments)
     if all.isEmpty then
-      Right(IndexedSeq.fill(config.validatorCount)(BinaryMerkle.ZeroHash))
+      Right(IndexedSeq.fill(shards)(BinaryMerkle.ZeroHash))
     else
-      // Erasure-code every segment in one call: validatorCount chunks per segment.
+      // Erasure-code every segment in one call: `shards` chunks per segment.
       ErasureCoding
-        .chunkSegments(all, config.ecPieceSize, config.validatorCount)
+        .chunkSegments(all, pieceSize, shards)
         .left
         .map(e => s"segment erasure coding failed: ${e.getMessage}")
-        .map(shards => (0 until config.validatorCount).map(v => BinaryMerkle.merklizeWB(shards.column(v))))
+        .map(chunks => (0 until shards).map(v => BinaryMerkle.merklizeWB(chunks.column(v))))

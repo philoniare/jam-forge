@@ -502,8 +502,8 @@ final class GuarantorService(
     * `WorkPackageBundle.decode` rather than re-implementing that parsing.
     * Dispatches on the 5th message, or on stream close with >= 2 messages
     * received (a peer may omit empty trailing messages, as CE 133 permits
-    * for its own optional second message). Malformed input is logged and
-    * gets FIN with no crash; count consistency between msg4/msg5 and the
+    * for its own optional second message). A refused submission is logged and
+    * its stream reset; count consistency between msg4/msg5 and the
     * work package's declared imports is `WorkPackageBundle.decode`'s job,
     * not this handler's.
     *
@@ -512,7 +512,7 @@ final class GuarantorService(
     * unvalidated bytes per stream before this handler runs any check — and
     * that multiplies by however many CE 146 streams are open concurrently.
     * `maxSubmissionBytes` bounds the running total across all messages seen
-    * so far; a breach aborts immediately (logged, stream finished) rather
+    * so far; a breach aborts immediately (logged, stream reset) rather
     * than waiting for the 5th message or stream close. CE 133's two-message
     * accumulation has the same unbounded-buffering shape but is out of
     * scope here — ledgered as a node-level follow-up.
@@ -534,6 +534,7 @@ final class GuarantorService(
           dispatched = true
           val snapshot = messages.toIndexedSeq
           val admitted = admission.tryExecute(refinePool.at(RefinePool.Priority.Submission), totalBytes, conn) {
+            var refused = true
             try
               decodeBundleSubmission(snapshot) match
                 case Left(err) =>
@@ -547,13 +548,15 @@ final class GuarantorService(
                       logger.warn(s"CE146: imports refused: $err")
                       failed(submission, s"imports refused: $err")
                     case Right(ourLookup) =>
+                      refused = false
                       telemetry.foreach(_.importsReceived(submission))
                       guaranteeWorkPackage(coreIndex, wp, extrinsicData, importSegments, justifications, ourLookup, None, submission)
             catch
               case e: Exception =>
+                refused = true
                 logger.error("CE146 handling failed", e)
                 failed(submission, s"failed here: ${e.getMessage}")
-            finally stream.finish()
+            finally if refused then stream.reset() else stream.finish()
           }
           letGo()
           if !admitted then
@@ -570,7 +573,7 @@ final class GuarantorService(
               s"CE146: cumulative submission size $totalBytes exceeds the $maxSubmissionBytes-byte cap; aborting"
             )
             failed(submission, s"over the $maxSubmissionBytes-byte submission cap")
-            stream.finish()
+            stream.reset()
           else if messages.size == 1 && msg.length > GuarantorService.MaxWorkPackageBytes then
             // JAMNP-S CE 146: the Work-Package message is at most 200 KiB.
             dispatched = true
@@ -978,6 +981,7 @@ final class GuarantorService(
             workPackage = wp,
             coreIndex = coreIndex,
             segmentRootLookup = segmentRootLookup,
+            erasureShards = activeShardCount(),
             importSegments = importSegments,
             extrinsicData = extrinsicData,
             justifications = justifications,
@@ -1043,7 +1047,7 @@ final class GuarantorService(
       DaShards.buildAll(
         computed.bundleBytes,
         computed.exportedSegments,
-        chain.config
+        computed.report.packageSpec.erasureShards.toInt
       ) match
         case Right(all) =>
           val root = computed.report.packageSpec.erasureRoot
@@ -1053,6 +1057,9 @@ final class GuarantorService(
           logger.error(s"shard construction failed (report still distributed): $err")
     }
 
+  private def activeShardCount(): Int =
+    GuarantorService.assignments(chain.stateView(), chain.nextBlockSlot, chain.config)._2.size
+
   private def guaranteeSlot(coreIndex: Int): Option[Long] =
     GuarantorService.guaranteeSlot(chain.nextBlockSlot, chain.config.rotationPeriod)(ownAssignedKeys(_, coreIndex).nonEmpty)
 
@@ -1060,7 +1067,7 @@ final class GuarantorService(
     * validator index.
     */
   private def ownAssignedKeys(slot: Long, coreIndex: Int): List[(Int, ValidatorKeySet)] =
-    val (assignments, active) = GuarantorService.assignments(chain.stateView(), slot, chain.config)
+    val (assignments, active) = GuarantorService.signingAssignments(chain.stateView(), slot, chain.config)
     active.zipWithIndex.flatMap { case (vk, idx) =>
       if assignments(idx) == coreIndex then
         ed25519ByPublic.get(vk.ed25519).map(idx -> _)
@@ -1195,23 +1202,20 @@ final class GuarantorService(
   ): Unit =
     val decoded = for
       h <- GuarantorService.decodeSharingHeader(header)
-      _ <- Either.cond(
-        h._2 == chain.config.validatorCount,
-        (),
-        s"shard count ${h._2} is not the validator count ${chain.config.validatorCount}"
-      )
+      active = activeShardCount()
+      _ <- Either.cond(h._2 == active, (), s"shard count ${h._2} is not the active validator count $active")
       bundle <- WorkPackageBundle.decode(bundleBytes).left.map(e => s"cannot co-sign: $e")
-    yield (h._1, h._3, bundle)
+    yield (h._1, h._2, h._3, bundle)
     decoded match
       case Left(err) =>
         logger.warn(s"CE134: $err")
         failed(shared, err)
         stream.reset()
-      case Right((coreIndex, lookup, bundle)) =>
+      case Right((coreIndex, shardCount, lookup, bundle)) =>
         received(shared, coreIndex, bundle.workPackage)
         telemetry.foreach(_.extrinsicDataReceived(shared))
         onceAnchored(bundle.workPackage, bundleBytes.length.toLong, RefinePool.Priority.CoSign) {
-          try coSign(stream, coreIndex, lookup, bundle, shared, request)
+          try coSign(stream, coreIndex, shardCount, lookup, bundle, shared, request)
           catch
             case e: Exception =>
               logger.error("CE134 handling failed", e)
@@ -1222,6 +1226,7 @@ final class GuarantorService(
   private def coSign(
       stream: MessageStream,
       coreIndex: Int,
+      shardCount: Int,
       lookup: Map[Hash, Hash],
       bundle: WorkPackageBundle,
       shared: Ev,
@@ -1256,6 +1261,7 @@ final class GuarantorService(
               workPackage = bundle.workPackage,
               coreIndex = coreIndex,
               segmentRootLookup = lookup,
+              erasureShards = shardCount,
               importSegments = bundle.importSegments,
               extrinsicData = bundle.extrinsicData,
               justifications = bundle.justifications,
@@ -1305,15 +1311,16 @@ final class GuarantorService(
   ): List[GuaranteeSignature] =
     val report = computed.report
     recordBundle(report.packageSpec.erasureRoot, computed.bundleBytes)
-    val (assignments, activeSet) = GuarantorService.assignments(chain.stateView(), slot, chain.config)
+    val (assignments, activeSet) = GuarantorService.signingAssignments(chain.stateView(), slot, chain.config)
     val message = constants.JAM_GUARANTEE_BYTES ++ reportHash.bytes
-    val assigned =
-      activeSet.indices.filter(i => assignments.lift(i).contains(report.coreIndex.toInt) && !alreadyHave(i))
+    val assigned = activeSet.indices.filter(i =>
+      assignments.lift(i).contains(report.coreIndex.toInt) && !alreadyHave(i) && activeSet(i).ed25519 != Ed25519PublicKey.zero
+    )
     if assigned.isEmpty then return Nil
 
     val header = GuarantorService.encodeSharingHeader(
       report.coreIndex.toInt,
-      chain.config.validatorCount,
+      report.packageSpec.erasureShards.toInt,
       report.segmentRootLookup.map(l => l.workPackageHash -> l.segmentTreeRoot)
     )
     def keyOf(i: Int) = JamBytes(activeSet(i).ed25519.bytes.toArray)
@@ -1594,6 +1601,16 @@ object GuarantorService:
       validators.zip(cores).collect { case (v, c) if c == core => v }.toSet
     val before = (slot / config.rotationPeriod - 1) * config.rotationPeriod
     at(slot) ++ (if before >= 0 then at(before) else Set.empty)
+
+  def signingAssignments(
+      view: io.forge.jam.protocol.state.TrieBackedJamState,
+      slot: Long,
+      config: io.forge.jam.core.ChainConfig
+  ): (IndexedSeq[Int], IndexedSeq[io.forge.jam.core.types.epoch.ValidatorKey]) =
+    val (cores, active) = assignments(view, slot, config)
+    val offenders = view.psi.offenders.toSet
+    if offenders.isEmpty then (cores, active)
+    else (cores, active.map(k => if offenders.contains(k.ed25519) then k.copy(ed25519 = Ed25519PublicKey.zero) else k))
 
   def assignments(
       view: io.forge.jam.protocol.state.TrieBackedJamState,

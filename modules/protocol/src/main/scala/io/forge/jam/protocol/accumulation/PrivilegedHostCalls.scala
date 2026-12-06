@@ -206,7 +206,7 @@ private[accumulation] trait PrivilegedHostCalls extends HostCallSupport:
     */
   protected def handleCheckpoint(instance: PvmInstance): Unit =
     context.checkpoint()
-    setReg(instance, 7, ULong(instance.gas))
+    setReg(instance, 7, ULong(instance.gas) + ULong(context.gasExcess))
 
   /** upgrade (21): Upgrade service code hash.
     */
@@ -531,7 +531,9 @@ private[accumulation] trait PrivilegedHostCalls extends HostCallSupport:
       setReg(instance, 7, HostCallResult.OK)
       return
 
-    if ULong(instance.gas) < gasLimitU then
+    val excess = ULong(context.gasExcess)
+    if ULong(instance.gas) + excess < gasLimitU then
+      context.gasExcess = 0L
       val newGas =
         if gasLimitU > ULong(Long.MaxValue) then Long.MinValue
         else instance.gas - gasLimitU.toLong
@@ -540,7 +542,9 @@ private[accumulation] trait PrivilegedHostCalls extends HostCallSupport:
       return
 
     val gasLimit = gasLimitU.toLong
-    instance.setGas(instance.gas - gasLimit)
+    val fromExcess = if excess < gasLimitU then excess else gasLimitU
+    context.gasExcess = (excess - fromExcess).toLong
+    instance.setGas(instance.gas - (gasLimitU - fromExcess).toLong)
 
     context.x.accounts = staged
     context.markModified(source)

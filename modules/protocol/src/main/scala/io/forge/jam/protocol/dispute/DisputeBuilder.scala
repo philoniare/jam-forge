@@ -49,7 +49,7 @@ object DisputeBuilder:
     val offenders = state.psi.offenders.toSet
     val candidates = evidence.toList
       .filter(e => (e.epoch == currentEpoch || e.epoch == currentEpoch - 1) && !judged.contains(e.target))
-      .groupBy(_.target)
+      .groupBy(e => (e.target, e.epoch))
       .values
       .flatMap(es => candidate(merge(es), if es.head.epoch == currentEpoch then state.kappa else state.lambda, offenders))
       .toList

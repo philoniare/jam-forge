@@ -65,8 +65,6 @@ private[node] final class PeerConnectivity(
   @volatile private var redialer: java.util.concurrent.ScheduledExecutorService = null
   @volatile private var stopping: Boolean = false
 
-  private val connectedAt = new java.util.concurrent.ConcurrentHashMap[PeerConnection, java.lang.Long]()
-
   /** Connections this node dialed are given traffic when they fall silent, or the peer's idle timeout closes them:
     * a block request for the finalized block, which any peer answers.
     */
@@ -269,20 +267,16 @@ private[node] final class PeerConnectivity(
         }
     }
     watchValidatorConnectivity(now)
-    // UP 0 may be opened by either side. A connection kept after a duplicate was closed, or an accepted one whose
     distribution.openConnections.foreach { c =>
       val wanted = announcementWanted(c.peerKey)
       val open = sync.hasAnnouncementStream(c)
-      val since = connectedAt.computeIfAbsent(c, _ => now)
-      if wanted && !open && (c.initiator || now - since >= nodeConfig.timings.upZeroGraceMillis) then
-        connectedAt.put(c, now)
+      if wanted && !open && c.initiator then
         dialer.execute(() =>
           try sync.openAnnouncementStream(c): Unit
           catch case e: Exception => logger.debug(s"UP0 open failed: ${e.getMessage}")
         )
       else if gridRestrictsAnnouncements && !wanted && open && c.initiator then sync.closeAnnouncementStream(c)
     }
-    connectedAt.keySet.removeIf(c => !c.isOpen)
     keepAlive.tick(distribution.openConnections)
 
   private def watchValidatorConnectivity(now: Long): Unit =

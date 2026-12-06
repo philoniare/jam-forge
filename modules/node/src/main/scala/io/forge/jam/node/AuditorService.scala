@@ -137,6 +137,8 @@ final class AuditorService(
 
   private val receivedGuarantees = mutable.Map.empty[Hash, Guarantee]
 
+  private val unsentNegatives = mutable.Map.empty[(Hash, Int), (Long, Array[Byte], Boolean)]
+
   private val untrackedAudits = mutable.LinkedHashMap.empty[Hash, Long]
 
   private val pendingAnnouncements =
@@ -272,7 +274,9 @@ final class AuditorService(
           verdicts.putIfAbsent(report, java.lang.Boolean.valueOf(valid))
           if !ownJudgments.contains((report, v)) then
             val signature = signJudgment(report, keys, valid)
-            judgmentPublication(report, t.epoch, v, signature, valid).foreach(ownJudgments.put((report, v), _))
+            judgmentPublication(report, t.epoch, v, signature, valid) match
+              case Some(out) => ownJudgments.put((report, v), out)
+              case None      => unsentNegatives.put((report, v), (t.epoch, signature, true))
         }
     }
 
@@ -299,6 +303,7 @@ final class AuditorService(
       t.own.foreach((v, keys) => step(t, v, keys, now))
       updateAudited(t, now)
     }
+    publishUnsentNegatives()
     resend(finalizedSlot, now)
 
   /** Our keys in the block's prior validator set, by index. */
@@ -472,6 +477,7 @@ final class AuditorService(
       if gone.nonEmpty then
         val goneSet = gone.toSet
         ownJudgments.filterInPlace((k, _) => !goneSet(k._1))
+        unsentNegatives.filterInPlace((k, _) => !goneSet(k._1))
       pools.removeJudgments(gone)
 
   private def judgedOurs(t: Tracked): Boolean =
@@ -487,16 +493,14 @@ final class AuditorService(
     updateAudited(t, List(reportHash))
 
   private def reportAudited(t: Tracked, h: Hash, now: Long): Boolean =
-    if t.own.exists((i, _) => t.responsible.get(i).exists(_.contains(h))) then
-      Option(verdicts.get(h)).exists(_.booleanValue)
-    else
-      val pos = positive.getOrElse(h, AuditorService.NoOne)
-      val neg = negative.get(h).fold(0)(_.size)
-      val v = t.validators.size
-      neg == 0 && (
-        if t.lost then 3 * pos.size >= v
-        else lastTranche(ageSeconds(now, t.origin), announcedAges(t, h, now), pos, v)._2
-      )
+    val pos = positive.getOrElse(h, AuditorService.NoOne)
+    val v = t.validators.size
+    AuditSelection.reportAudited(
+      pos,
+      negative.getOrElse(h, AuditorService.NoOne),
+      v,
+      !t.lost && lastTranche(ageSeconds(now, t.origin), announcedAges(t, h, now), pos, v)._2
+    )
 
   private def updateAudited(t: Tracked, now: Long): Unit =
     t.auditedAt = now
@@ -618,6 +622,7 @@ final class AuditorService(
             coreIndex = report.coreIndex.toInt,
             segmentRootLookup =
               report.segmentRootLookup.map(l => l.workPackageHash -> l.segmentTreeRoot).toMap,
+            erasureShards = spec.erasureShards.toInt,
             importSegments = bundle.importSegments,
             extrinsicData = bundle.extrinsicData,
             justifications = bundle.justifications,
@@ -825,7 +830,20 @@ final class AuditorService(
         if valid then logger.info(s"published positive judgment for ${reportHash.toHex.take(18)} as validator $v")
         else logger.warn(s"published NEGATIVE judgment for ${reportHash.toHex.take(18)} as validator $v")
       case None =>
-        logger.warn(s"NEGATIVE judgment for ${reportHash.toHex.take(18)} as validator $v not sent: its guarantee is unknown")
+        unsentNegatives.put((reportHash, v), (epochIndex, signature, tracked))
+        logger.warn(s"NEGATIVE judgment for ${reportHash.toHex.take(18)} as validator $v not sent yet: its guarantee is unknown")
+
+  private def publishUnsentNegatives(): Unit =
+    if unsentNegatives.nonEmpty then
+      unsentNegatives.filterInPlace { case ((reportHash, v), (epochIndex, signature, tracked)) =>
+        judgmentPublication(reportHash, epochIndex, v, signature, valid = false) match
+          case Some(out) =>
+            if tracked then ownJudgments.put((reportHash, v), out)
+            broadcast(out)
+            logger.warn(s"published NEGATIVE judgment for ${reportHash.toHex.take(18)} as validator $v, its guarantee now known")
+            false
+          case None => true
+      }
 
   private def judgmentPublication(
       reportHash: Hash,

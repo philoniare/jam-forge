@@ -207,6 +207,9 @@ class ReportTest extends AnyFunSuite with Matchers:
     val rightRoot = List(AncestorHeader(5L, lookupAnchor, Some(Hash.zero)))
     ReportTransition.stfInternal(input, preState, TinyConfig, ancestry = rightRoot)._2.swap.toOption shouldBe
       Some(ReportErrorCode.AnchorNotRecent)
+    val unknownRoot = List(AncestorHeader(5L, lookupAnchor, None))
+    ReportTransition.stfInternal(input, preState, TinyConfig, ancestry = unknownRoot)._2.swap.toOption shouldBe
+      Some(ReportErrorCode.AnchorNotRecent)
   }
 
   test("lookup anchor in a node-shaped ancestor set: found, wrong slot, wrong root and too old") {

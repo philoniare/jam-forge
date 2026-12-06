@@ -1,22 +1,40 @@
 package io.forge.jam.node
 
 import com.typesafe.scalalogging.LazyLogging
-import io.forge.jam.core.primitives.Hash
+import io.forge.jam.core.{Hashing, JamBytes}
+import io.forge.jam.core.primitives.{Ed25519PublicKey, Hash}
 import io.forge.jam.core.types.extrinsic.GuaranteeExtrinsic
 import io.forge.jam.network.PeerConnection
 import io.forge.jam.protocol.refine.{DaShards, ImportResolver}
 
 /** What is needed to rebuild a package's exported segments from the availability layer, by segments-root: the
-  * report's erasure root, how many segments it exported and its core (which fixes who holds which shard). Fed with
-  * the guarantees of imported blocks; the oldest entries go first.
+  * report's erasure root, how many segments it exported, its core and the validator set its shards went to (which
+  * fix who holds which shard). Fed with the guarantees of imported blocks; the oldest entries go first.
   */
 final class ExportIndex(maxEntries: Int = ExportIndex.Capacity, store: RoleStore = RoleStore.none):
   private val byRoot = new ExportIndex.Remembered[ExportIndex.Entry](
     "role:export:",
     maxEntries,
     store,
-    e => java.nio.ByteBuffer.allocate(40).put(e.erasureRoot.bytes.toArray).putInt(e.exports).putInt(e.core).array(),
-    b => ExportIndex.Entry(ExportIndex.hash(b), b.getInt, b.getInt)
+    e => {
+      val b = java.nio.ByteBuffer.allocate(if e.holders.isDefined then 72 else 40)
+      b.put(e.erasureRoot.bytes.toArray).putInt(e.exports).putInt(e.core)
+      e.holders.foreach(h => b.put(h.bytes.toArray))
+      b.array()
+    },
+    b => ExportIndex.Entry(ExportIndex.hash(b), b.getInt, b.getInt, Option.when(b.remaining >= 32)(ExportIndex.hash(b)))
+  )
+
+  private val holderSets = new ExportIndex.Remembered[JamBytes](
+    "role:holders:",
+    ExportIndex.HolderSetCapacity,
+    store,
+    _.toArray,
+    b => {
+      val bytes = new Array[Byte](b.remaining)
+      b.get(bytes)
+      JamBytes.wrap(bytes)
+    }
   )
 
   /** Every report's bundle length by erasure root: what rebuilding its bundle from shards needs. */
@@ -28,24 +46,32 @@ final class ExportIndex(maxEntries: Int = ExportIndex.Capacity, store: RoleStore
     _.getInt
   )
 
-  def record(guarantees: Iterable[GuaranteeExtrinsic]): Unit =
+  def record(guarantees: Iterable[GuaranteeExtrinsic], holders: Seq[Ed25519PublicKey] = Nil): Unit =
     val specs = guarantees.toList.map(g => g.report.packageSpec -> g.report.coreIndex.toInt)
+    val set = Option.when(holders.nonEmpty)(JamBytes.wrap(holders.flatMap(_.toArrayUnsafe).toArray))
+    val setKey = set.map(s => Hashing.blake2b256(s.toArray))
+    if specs.exists(_._1.exportsCount.toInt > 0) then setKey.zip(set).foreach(kv => holderSets.putAll(List(kv)))
     bundleLengths.putAll(specs.map((spec, _) => spec.erasureRoot -> spec.length.toLong.toInt))
     byRoot.putAll(specs.collect {
       case (spec, core) if spec.exportsCount.toInt > 0 =>
-        spec.exportsRoot -> ExportIndex.Entry(spec.erasureRoot, spec.exportsCount.toInt, core)
+        spec.exportsRoot -> ExportIndex.Entry(spec.erasureRoot, spec.exportsCount.toInt, core, setKey)
     })
 
   def get(segmentsRoot: Hash): Option[ExportIndex.Entry] = byRoot.get(segmentsRoot)
+
+  def holders(entry: ExportIndex.Entry): Option[IndexedSeq[Ed25519PublicKey]] =
+    entry.holders.flatMap(holderSets.get).map(_.toArray.grouped(32).map(Ed25519PublicKey(_)).toIndexedSeq)
 
   /** The length of the bundle a recorded report's erasure root commits to. */
   def bundleLength(erasureRoot: Hash): Option[Int] = bundleLengths.get(erasureRoot)
 
 object ExportIndex:
-  final case class Entry(erasureRoot: Hash, exports: Int, core: Int)
+  final case class Entry(erasureRoot: Hash, exports: Int, core: Int, holders: Option[Hash] = None)
 
   /** Reports remembered; imports may name exports up to the lookup-anchor age back. */
   val Capacity: Int = 16384
+
+  val HolderSetCapacity: Int = 64
 
   private def hash(b: java.nio.ByteBuffer): Hash =
     val bytes = new Array[Byte](32)
@@ -138,9 +164,11 @@ final class SegmentRecovery(
         val wanted = (indices ++ pages).distinct.toList
         val total = entry.exports + ImportResolver.pagedProofCount(entry.exports)
         // Read only when peers are asked: which shards each one holds.
-        lazy val sets =
-          val view = chain.stateView()
-          List(view.validators.current, view.validators.previous)
+        lazy val sets: List[IndexedSeq[Ed25519PublicKey]] =
+          exports.holders(entry).map(List(_)).getOrElse {
+            val view = chain.stateView()
+            List(view.validators.current.map(_.ed25519), view.validators.previous.map(_.ed25519))
+          }
         val rebuilt = shards.reconstructSegments(
           entry.erasureRoot,
           total,
@@ -148,7 +176,7 @@ final class SegmentRecovery(
           if localOnly then Nil else peers(),
           conn =>
             sets
-              .flatMap(_.zipWithIndex.collect { case (vk, v) if vk.ed25519 == conn.peerPublicKey => v })
+              .flatMap(_.zipWithIndex.collect { case (key, v) if key == conn.peerPublicKey => v })
               .map(DaShards.shardIndexFor(entry.core, _, chain.config)),
           SegmentTrace(importer.submission, importSegmentId)
         )

@@ -33,10 +33,9 @@ object service:
   object ServiceInfo:
     val Size: Int = 105
 
-    /** Service account info as stored in state (GP 0.8.0 appendix D, C(255, s)). */
     given Codec[ServiceInfo] = Codec.of(
       (w, si) =>
-        w.u8(si.version)
+        w.u8(0)
         w.bytes(si.codeHash.toArrayUnsafe)
         w.u32(si.supervisor)
         w.u32(si.supervisorCreationSlot)
@@ -52,6 +51,7 @@ object service:
         w.u32(si.parentService),
       r =>
         val version = r.u8()
+        if version != 0 then r.fail(s"service account encoding starts with $version, not 0")
         val codeHash = Hash.wrap(r.bytes(Hash.Size))
         val supervisor = r.u32()
         val supervisorCreationSlot = r.u32()

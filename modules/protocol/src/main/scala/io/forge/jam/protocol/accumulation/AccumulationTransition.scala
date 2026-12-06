@@ -577,7 +577,7 @@ object AccumulationTransition:
 
   private def u64Sum(xs: IterableOnce[Long]): BigInt = xs.iterator.foldLeft(BigInt(0))(_ + u64(_))
 
-  private def pvmGas(gas: BigInt): Long = if gas > Long.MaxValue then Long.MaxValue else gas.toLong
+  private def pvmGas(gas: BigInt): Long = if gas >= TwoTo64 then -1L else gas.toLong
 
   private def mergeBy[K, V](a: Map[K, V], b: Map[K, V])(
       combine: (V, V) => V

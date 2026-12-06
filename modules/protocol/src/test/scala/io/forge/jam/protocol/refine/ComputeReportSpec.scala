@@ -86,13 +86,14 @@ class ComputeReportSpec extends AnyFunSuite with Matchers:
   private def compute(
       wp: WorkPackage,
       accounts: HistoricalLookupService,
-      precedence: RefineErrorPrecedence = RefineErrorPrecedence.ExportCountFirst,
-      lookup: Map[Hash, Hash] = Map.empty
+      lookup: Map[Hash, Hash] = Map.empty,
+      erasureShards: Int = config.validatorCount
   ): Either[ComputeReportError, ComputedReport] =
-    new ComputeReport(config, precedence).compute(
+    new ComputeReport(config).compute(
       workPackage = wp,
       coreIndex = 1,
       segmentRootLookup = lookup,
+      erasureShards = erasureShards,
       importSegments = IndexedSeq(IndexedSeq.empty),
       extrinsicData = IndexedSeq(IndexedSeq.empty),
       justifications = IndexedSeq(IndexedSeq.empty),
@@ -172,25 +173,15 @@ class ComputeReportSpec extends AnyFunSuite with Matchers:
   // trap (opcode 0): the item panics without exporting.
   private val trapAtOnce = preimageOf(Array[Byte](0), Array[Byte](1))
 
-  test("a Refine that panics with declared exports is BadExports; Panic under RefineErrorFirst") {
+  test("a Refine error is reported as itself, ahead of the export-count check") {
     assume(ErasureCoding.isAvailable)
     val accounts = accountsWith(trapAtOnce)
-    val declared = workPackageWith(exportCount = 1, serviceCode = trapAtOnce)
-    val spec = compute(declared, accounts).toOption.get
-    spec.report.results.head.result shouldBe ExecutionResult.BadExports
-    spec.exportedSegments.size shouldBe 1
-    spec.exportedSegments.head.forall(_ == 0) shouldBe true
-    val proposed = compute(declared, accounts, RefineErrorPrecedence.RefineErrorFirst).toOption.get
-    proposed.report.results.head.result shouldBe ExecutionResult.Panic
-    proposed.exportedSegments.size shouldBe 1 // zero-filled to the declared count either way
-    // Same gas either way: only the reported result differs.
-    proposed.report.results.head.refineLoad.gasUsed shouldBe spec.report.results.head.refineLoad.gasUsed
-
-    // With no declared exports the count is right, so the error itself is reported under both orders.
+    val declared = compute(workPackageWith(exportCount = 1, serviceCode = trapAtOnce), accounts).toOption.get
+    declared.report.results.head.result shouldBe ExecutionResult.Panic
+    declared.exportedSegments.size shouldBe 1
+    declared.exportedSegments.head.forall(_ == 0) shouldBe true
     val none = workPackageWith(exportCount = 0, serviceCode = trapAtOnce)
     compute(none, accounts).toOption.get.report.results.head.result shouldBe ExecutionResult.Panic
-    compute(none, accounts, RefineErrorPrecedence.RefineErrorFirst).toOption.get.report.results.head.result shouldBe
-      ExecutionResult.Panic
   }
 
   test("a service that exports its declared segment count reports Ok with real exports") {
@@ -234,7 +225,7 @@ class ComputeReportSpec extends AnyFunSuite with Matchers:
     val serviceOnly = new TwoServiceLookup(Map(42L -> Map(serviceCodeHash -> haltEcho)))
     cr.authorize(wp, 1, serviceOnly).left.toOption.get shouldBe a[ComputeReportError.AuthorizationFailed]
     val computed = cr.compute(
-      wp, 1, Map.empty, IndexedSeq(IndexedSeq.empty), IndexedSeq(IndexedSeq.empty), IndexedSeq(IndexedSeq.empty),
+      wp, 1, Map.empty, config.validatorCount, IndexedSeq(IndexedSeq.empty), IndexedSeq(IndexedSeq.empty), IndexedSeq(IndexedSeq.empty),
       serviceOnly, authorized = Some(auth)
     )
     computed.toOption.get.report.authGasUsed.toLong shouldBe auth.gasUsed
@@ -256,7 +247,7 @@ class ComputeReportSpec extends AnyFunSuite with Matchers:
     compute(wp, accountsWith(hostCallLoop)).toOption.get.report.results.head.result shouldBe ExecutionResult.OOG
     intercept[ComputeReport.DeadlinePassed] {
       new ComputeReport(config).compute(
-        wp, 1, Map.empty, IndexedSeq(IndexedSeq.empty), IndexedSeq(IndexedSeq.empty), IndexedSeq(IndexedSeq.empty),
+        wp, 1, Map.empty, config.validatorCount, IndexedSeq(IndexedSeq.empty), IndexedSeq(IndexedSeq.empty), IndexedSeq(IndexedSeq.empty),
         accountsWith(hostCallLoop), deadlineMillis = Some(0L)
       )
     }
@@ -281,4 +272,21 @@ class ComputeReportSpec extends AnyFunSuite with Matchers:
     val r2 = compute(wp2, accountsWith(haltEcho)).toOption.get
 
     r1.report.packageSpec.erasureRoot should not be r2.report.packageSpec.erasureRoot
+  }
+
+  test("the availability specifier codes for the erasure-shard count given, not the configured validator count") {
+    assume(ErasureCoding.isAvailable)
+    val wp = workPackageWith(exportCount = 1, serviceCode = exportThenHalt)
+    val accounts = new TwoServiceLookup(
+      Map(
+        5L -> Map(authCodeHash -> haltEcho),
+        42L -> Map(serviceCodeHash -> exportThenHalt)
+      )
+    )
+    val computed = compute(wp, accounts, erasureShards = 9).toOption.get
+    val spec = computed.report.packageSpec
+    spec.erasureShards.toInt shouldBe 9
+    spec.erasureRoot shouldBe
+      AvailabilitySpecifier.build(spec.hash, computed.bundleBytes, computed.exportedSegments, 9).toOption.get.erasureRoot
+    spec.erasureRoot should not be compute(wp, accounts).toOption.get.report.packageSpec.erasureRoot
   }

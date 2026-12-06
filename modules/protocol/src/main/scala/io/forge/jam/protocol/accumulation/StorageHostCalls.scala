@@ -13,7 +13,7 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
   /** gas (0): Returns remaining gas in register r7.
     */
   protected def handleGas(instance: PvmInstance): Unit =
-    setReg(instance, 7, ULong(instance.gas))
+    setReg(instance, 7, ULong(instance.gas) + ULong(context.gasExcess))
 
   /** Fetch host call sub-selectors
     */
@@ -147,6 +147,9 @@ private[accumulation] trait StorageHostCalls extends HostCallSupport:
       else serviceId
 
     val account = context.x.accounts.get(targetServiceId)
+    if account.isEmpty then
+      setReg(instance, 7, HostCallResult.NONE)
+      return
 
     // First check in-memory storage (for values written in this execution)
     var value = account.flatMap(_.storage.get(key))

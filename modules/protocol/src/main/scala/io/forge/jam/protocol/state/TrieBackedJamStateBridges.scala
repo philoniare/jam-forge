@@ -85,7 +85,7 @@ object TrieBackedJamStateBridges:
       val accumulatedPkgHashes = view.accumulation.accumulated.flatten.map(jb =>
         Hash(jb.toArray)
       ).toSet
-      val pendingReportPkgHashes = view.cores.reports.flatten.map(aa =>
+      val pendingReportPkgHashes = view.cores.priorReports.flatten.map(aa =>
         Hash(aa.report.packageSpec.hash.bytes)
       ).toSet
 

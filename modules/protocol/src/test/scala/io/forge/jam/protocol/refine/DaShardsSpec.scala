@@ -22,7 +22,7 @@ class DaShardsSpec extends AnyFunSuite with Matchers:
       segs: IndexedSeq[Array[Byte]]
   ): Hash =
     AvailabilitySpecifier
-      .build(Hash(new Array[Byte](32)), b, segs, config)
+      .build(Hash(new Array[Byte](32)), b, segs, config.validatorCount)
       .toOption
       .get
       .erasureRoot
@@ -30,7 +30,7 @@ class DaShardsSpec extends AnyFunSuite with Matchers:
   test("shards verify against the availability specifier's erasure-root") {
     assume(available)
     val root = erasureRootOf(bundle, segments)
-    val all = DaShards.buildAll(bundle, segments, config).toOption.get
+    val all = DaShards.buildAll(bundle, segments, config.validatorCount).toOption.get
     all.size shouldBe config.validatorCount
     all.foreach { s =>
       withClue(s"validator ${s.shardIndex}") {
@@ -42,7 +42,7 @@ class DaShardsSpec extends AnyFunSuite with Matchers:
   test("verification fails for tampered shards, wrong index, wrong root") {
     assume(available)
     val root = erasureRootOf(bundle, segments)
-    val all = DaShards.buildAll(bundle, segments, config).toOption.get
+    val all = DaShards.buildAll(bundle, segments, config.validatorCount).toOption.get
     val s = all(2)
 
     val tamperedBundle = s.copy(bundleShard = s.bundleShard.updated(0, (s.bundleShard(0) ^ 1).toByte))
@@ -63,7 +63,7 @@ class DaShardsSpec extends AnyFunSuite with Matchers:
   test("no exported segments: empty columns still verify") {
     assume(available)
     val root = erasureRootOf(bundle, IndexedSeq.empty)
-    val all = DaShards.buildAll(bundle, IndexedSeq.empty, config).toOption.get
+    val all = DaShards.buildAll(bundle, IndexedSeq.empty, config.validatorCount).toOption.get
     all.foreach { s =>
       s.segmentShards shouldBe empty
       DaShards.verify(root, config.validatorCount, s) shouldBe true
@@ -72,7 +72,7 @@ class DaShardsSpec extends AnyFunSuite with Matchers:
 
   test("bundle reconstructs from any originalCount shards") {
     assume(available)
-    val all = DaShards.buildAll(bundle, segments, config).toOption.get
+    val all = DaShards.buildAll(bundle, segments, config.validatorCount).toOption.get
     val originalCount = config.ecPieceSize / 2
 
     // From the first `originalCount` shards.
@@ -91,7 +91,7 @@ class DaShardsSpec extends AnyFunSuite with Matchers:
 
   test("encode/decode round-trip") {
     assume(available)
-    val all = DaShards.buildAll(bundle, segments, config).toOption.get
+    val all = DaShards.buildAll(bundle, segments, config.validatorCount).toOption.get
     all.foreach { s =>
       val decoded = DaShards.decode(s.encode).toOption.get
       decoded.shardIndex shouldBe s.shardIndex
@@ -102,4 +102,25 @@ class DaShardsSpec extends AnyFunSuite with Matchers:
       decoded.justification.zip(s.justification).foreach((a, b) => a shouldBe b)
     }
     DaShards.decode(Array[Byte](1, 2, 3)).isLeft shouldBe true
+  }
+
+  test("a shard count other than the configured validator count codes at its own rate R(v):v") {
+    assume(available)
+    val v = 9
+    ChainConfig.ecPieceSizeFor(v) shouldBe 8
+    val spec = AvailabilitySpecifier.build(Hash(new Array[Byte](32)), bundle, segments, v).toOption.get
+    spec.erasureShards.toInt shouldBe v
+    val bundleChunks = ErasureCoding.chunk(bundle, 8, v).toOption.get
+    val all = segments ++ AvailabilitySpecifier.pagedProofs(segments)
+    val segmentChunks = all.map(seg => ErasureCoding.chunk(seg, 8, v).toOption.get)
+    val leaves = (0 until v).map { i =>
+      io.forge.jam.core.merkle.BinaryMerkle.blake2b(bundleChunks(i)) ++
+        io.forge.jam.core.merkle.BinaryMerkle.merklizeWB(segmentChunks.map(_(i)))
+    }
+    spec.erasureRoot shouldBe Hash(io.forge.jam.core.merkle.BinaryMerkle.merklizeWB(leaves))
+    spec.erasureRoot should not be erasureRootOf(bundle, segments)
+
+    val shards = DaShards.buildAll(bundle, segments, v).toOption.get
+    shards.size shouldBe v
+    shards.foreach(s => DaShards.verify(spec.erasureRoot, v, s) shouldBe true)
   }

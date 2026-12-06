@@ -133,3 +133,13 @@ class ServiceCodeSpec extends AnyFunSuite:
     val second = run(grow = 1 << 20)
     second.basicMemory.release()
     assert(module.rwData.toSeq == Seq[Byte](0x11))
+
+  test("the metadata length must be the canonical E encoding: a longer form of it decodes to nothing (Y = ∅)"):
+    val code = jamBlob()
+    assert(ServiceCode.extractCodeBlob(Array[Byte](0) ++ code).map(_.toSeq) == Some(code.toSeq))
+    assert(ServiceCode.extractCodeBlob(Array[Byte](2, 7, 7) ++ code).map(_.toSeq) == Some(code.toSeq))
+    assert(ServiceCode.extractCodeBlob(Array[Byte](0x80.toByte, 0) ++ code).isEmpty)
+    assert(ServiceCode.extractCodeBlob(Array[Byte](0xc0.toByte, 0, 0) ++ code).isEmpty)
+    assert(ServiceCode.extractCodeBlob(Array[Byte](0x80.toByte, 2, 7, 7) ++ code).isEmpty)
+    assert(ServiceCode.extractCodeBlob(Array.empty[Byte]).isEmpty)
+    assert(ServiceCode.extractCodeBlob(Array[Byte](3, 7, 7)).isEmpty)

@@ -160,3 +160,24 @@ class ReadHostCallSpec extends HostCallTestBase:
       instance.setReg(12, 0)
       an[io.forge.jam.protocol.HostCallPanic] should be thrownBy hostCalls.dispatch(HostCall.READ, instance)
   }
+
+  test("READ: a service id of 2^32 + s names no account, even when s has the key in raw state (NONE)") {
+    val context = createTestContext()
+    val key = JamBytes(Array[Byte](1, 2, 3, 4))
+    context.x.rawServiceDataByStateKey =
+      Map(StateKey.computeStorageStateKey(100L, key) -> JamBytes(Array[Byte](9, 9, 9)))
+    val hostCalls = new AccumulationHostCalls(context, List.empty, testConfig)
+    val instance = createMockInstance()
+    instance.writeBytes(0x10000, key.toArray)
+    def read(id: Long): ULong =
+      instance.setReg(7, id)
+      instance.setReg(8, 0x10000)
+      instance.setReg(9, key.length)
+      instance.setReg(10, 0x20000)
+      instance.setReg(11, 0)
+      instance.setReg(12, 3)
+      hostCalls.dispatch(HostCall.READ, instance)
+      ULong(instance.reg(7))
+    read(100L) shouldBe ULong(3)
+    read((1L << 32) + 100L) shouldBe HostCallResult.NONE
+  }

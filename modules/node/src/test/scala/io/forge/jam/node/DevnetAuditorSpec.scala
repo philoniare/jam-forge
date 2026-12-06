@@ -222,7 +222,7 @@ class DevnetAuditorSpec extends AnyFunSuite with Matchers with NodeFixture:
         while auditorA.announcementsFor(reportHash) < 3 && System.currentTimeMillis() < deadline + 15000 do
           Thread.sleep(100)
         auditorA.announcementsFor(reportHash) shouldBe 3
-        auditorA.isAudited(available.hash) shouldBe true
+        auditorA.isAudited(available.hash) shouldBe false
         auditorA.auditedStateConsistent shouldBe true
       finally
         nodeC.shutdown()

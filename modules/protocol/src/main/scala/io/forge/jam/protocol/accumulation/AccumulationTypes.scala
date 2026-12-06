@@ -360,6 +360,8 @@ final class AccumulationContext(
 
   def markModified(ids: Long*): Unit = modifiedAccounts = modifiedAccounts ++ ids
 
+  var gasExcess: Long = 0L
+
   private var _y: PartialState = initialY
   private var ySnapshotPending: Boolean = initialY == null
 

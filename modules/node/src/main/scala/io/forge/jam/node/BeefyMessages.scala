@@ -4,14 +4,14 @@ import io.forge.jam.core.codec.{ByteReader, ByteWriter, CodecDecodingException}
 import io.forge.jam.core.primitives.Hash
 import io.forge.jam.crypto.Bls
 
-/** BEEFY commitments: validator v signs `$jam_beefy ++ last(β_H).b`, the accumulation
+/** BEEFY commitments: validator v signs `jam_beefy ++ last(β_H).b`, the accumulation
   * output log super-peak of the finalized block, with its BLS key κ'[v]_bls. JAMNP-S has no BEEFY stream yet, so the
   * wire format here is our own (prototype).
   */
 object BeefyMessages:
 
   /** X_beefy. */
-  val Context: Array[Byte] = "$jam_beefy".getBytes("US-ASCII")
+  val Context: Array[Byte] = "jam_beefy".getBytes("US-ASCII")
 
   /** Prototype stream kind, outside the CE range JAMNP-S assigns (128-153). */
   val StreamKind: Byte = 254.toByte

@@ -31,16 +31,18 @@ class FutureSlotSpec extends AnyFunSuite with Matchers with NodeFixture:
 
       @volatile var now = 1L
       b.chain.useWallClock(() => now)
-      b.chain.importBlock(bytes) shouldBe Left(ChainError.FutureSlot(3L, 1L)) // 3 > 1 + tolerance
+      b.chain.importBlock(bytes) shouldBe Left(ChainError.FutureSlot(3L, 1L))
       b.chain.hasBlock(head.hash) shouldBe false
       b.chain.best.slot shouldBe 0L
-      now = 2L // within the tolerance of one slot
+      now = 2L
+      b.chain.importBlock(bytes) shouldBe Left(ChainError.FutureSlot(3L, 2L))
+      b.chain.hasBlock(head.hash) shouldBe false
+      now = 3L
       b.chain.importBlock(bytes).map(_.hash) shouldBe Right(head.hash)
       b.chain.best.stateRoot shouldBe head.stateRoot
 
       a.chain.nextBlockSlot shouldBe 4L
       b.chain.nextBlockSlot shouldBe 4L
-      now = 3L
       b.chain.nextBlockSlot shouldBe 4L
       now = 9L
       b.chain.nextBlockSlot shouldBe 9L

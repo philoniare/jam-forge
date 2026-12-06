@@ -162,7 +162,7 @@ final class Generators(val rnd: Random):
 
   def serviceInfo(): ServiceInfo =
     ServiceInfo(
-      version = rnd.nextInt(256),
+      version = 0,
       codeHash = hash(),
       balance = u64(),
       minItemGas = u64(),

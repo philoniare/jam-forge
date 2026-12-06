@@ -44,11 +44,10 @@ class DuplicateConnectionSpec extends AnyFunSuite with Matchers with NodeFixture
 
   private def address(node: JamNode) = new InetSocketAddress("127.0.0.1", node.listenPort)
 
-  /** The preferred initiator's grace is 1 s here rather than JAMNP-S's 5 s, and an accepted connection waits 0.3 s
-    * rather than 3 s for its initiator's UP 0: the rules are the same, and the connectivity loop still runs its
-    * course within the wait.
+  /** The preferred initiator's grace is 1 s here rather than JAMNP-S's 5 s: the rules are the same, and the
+    * connectivity loop still runs its course within the wait.
     */
-  private val Grace = NodeTimings(preferredInitiatorGraceMillis = 1000L, upZeroGraceMillis = 300L)
+  private val Grace = NodeTimings(preferredInitiatorGraceMillis = 1000L)
 
   test("both sides dial at once: the preferred initiator's connection is the one kept") {
     withPair { (preferred, other) =>

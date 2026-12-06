@@ -726,8 +726,7 @@ final class JamnpNode(
               handlers,
               config.maxFrameBytes,
               config.streamIdleTimeoutMillis,
-              config.outbound,
-              acceptor = true
+              config.outbound
             )
           )
       })
@@ -1064,15 +1063,13 @@ object JamnpNode:
 
   /** First reads the stream-kind byte of a peer-opened stream, then installs
     * framing and hands the stream to the registered handler. Streams of
-    * unregistered kinds are reset, and so are streams a builder opens on a
-    * connection we accepted (`acceptor`) other than [[StreamKind.BuilderKinds]].
+    * unregistered kinds are reset.
     */
   private[network] final class IncomingStreamHandler(
       handlers: ConcurrentHashMap[Byte, StreamHandler],
       maxFrame: Int,
       streamIdleTimeoutMillis: Long = JamnpConfig.DefaultStreamIdleTimeoutMillis,
-      outbound: OutboundLimits = OutboundLimits(),
-      acceptor: Boolean = false
+      outbound: OutboundLimits = OutboundLimits()
   ) extends ByteToMessageDecoder:
     // Set once the kind is refused: bytes still in flight are not a new kind byte.
     private var rejected = false
@@ -1097,8 +1094,7 @@ object JamnpNode:
       if in.readableBytes() < 1 then return
       val kind = in.readByte()
       val ch = ctx.channel().asInstanceOf[QuicStreamChannel]
-      val builderOnly = acceptor && JamnpConfig.isBuilderAlpn(ch.parent().sslEngine().getApplicationProtocol)
-      val handler = if builderOnly && !StreamKind.BuilderKinds.contains(kind) then null else handlers.get(kind)
+      val handler = handlers.get(kind)
       if handler == null then
         // Reset, not close: closing sends FIN only and leaves whatever the
         // peer goes on to send unread, so QUIC never retires the stream and

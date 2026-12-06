@@ -209,7 +209,7 @@ class AccumulationGasAccountingSpec extends AnyFunSuite with Matchers:
 
     val (taken, budgets) = runWithAllowances(Map(7L -> asLong), allowance + 1000)
     taken shouldBe 1
-    budgets(7L) shouldBe Long.MaxValue
+    budgets(7L) shouldBe asLong
     budgets(400L) shouldBe 1000L
   }
 
@@ -252,4 +252,46 @@ class AccumulationGasAccountingSpec extends AnyFunSuite with Matchers:
     credit(Long.MinValue) shouldBe (5L + Long.MinValue)
     credit(1L << 62, 1L << 62) shouldBe (5L + Long.MinValue)
     credit(7L) shouldBe 12L
+  }
+
+  test("gas reports the remaining gas as the unsigned amount it is when the budget is 2^63 or more") {
+    def le(v: Int, n: Int): Array[Byte] = Array.tabulate(n)(i => (v >>> (8 * i)).toByte)
+    val code = Array.fill[Byte](5)(0) ++ Array[Byte](
+      0x0a, 0x00,
+      0x7b, 0x17, 0xe0.toByte,
+      0x95.toByte, 0x17, 0xe0.toByte,
+      0x33, 0x08, 0x20,
+      0x32, 0x00
+    )
+    val bitmask = Array[Byte](0xbf.toByte, 0x24, 0x01)
+    val pvm = Array[Byte](0, 0, code.length.toByte) ++ code ++ bitmask
+    val preimage = JamBytes(Array[Byte](0) ++ le(0, 3) ++ le(0, 3) ++ le(0, 2) ++ le(4096, 3) ++ le(pvm.length, 4) ++ pvm)
+    val codeHash = io.forge.jam.core.Hashing.blake2b256(preimage.toArray)
+    val info = io.forge.jam.core.types.service.ServiceInfo(
+      version = 0,
+      codeHash = codeHash,
+      balance = 1000L,
+      minItemGas = 0L,
+      minMemoGas = 0L,
+      bytesUsed = 0L,
+      depositOffset = 0L,
+      items = 0,
+      creationSlot = 0L,
+      lastAccumulationSlot = 0L,
+      parentService = 0L
+    )
+    val s = 300L
+    val account = ServiceAccount(info, Map.empty, Map(codeHash -> preimage), Map.empty, 0L)
+    def gasSeen(budget: Long): BigInt =
+      val out = new AccumulationExecutor(config)
+        .executeService(emptyPartialState(Map(s -> account)), 1000L, s, budget, JamBytes.zeros(32), Nil)
+        .yieldHash
+        .getOrElse(fail("no output"))
+        .toArray
+      BigInt(1, out.take(8).reverse)
+
+    val small = gasSeen(1_000_000L)
+    small should (be > BigInt(0) and be < BigInt(1_000_000L))
+    gasSeen(Long.MinValue + 1_000_000L) shouldBe (BigInt(1) << 63) + small
+    gasSeen(-1L) shouldBe (BigInt(1) << 64) - 1 - (1_000_000L - small)
   }

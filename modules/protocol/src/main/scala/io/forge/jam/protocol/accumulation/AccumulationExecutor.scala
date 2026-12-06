@@ -106,8 +106,11 @@ class AccumulationExecutor(
     )
 
     // Execute PVM
+    val pvmGasLimit = if gasLimit < 0L then Long.MaxValue else gasLimit
+    val initialExcess = gasLimit - pvmGasLimit
+    context.gasExcess = initialExcess
     val meter = new HostCallMeter(new AccumulationHostCalls(context, operands, config), AccumulateCost.category, 6)
-    val execResult = StageTimers.time("acc/service-pvm")(executePvm(context, module, gasLimit, operands, executionMode, meter))
+    val execResult = StageTimers.time("acc/service-pvm")(executePvm(context, module, pvmGasLimit, operands, executionMode, meter))
 
     // Collapse state based on exit reason
     val finalState = StageTimers.time("acc/service-collapse")(context.collapse(execResult.exitReason))
@@ -124,15 +127,16 @@ class AccumulationExecutor(
       case _ => context.yieldHash
 
     val newDeferred = context.getDeferredTransfers(execResult.exitReason)
+    val gasUsed = execResult.gasUsed + (initialExcess - context.gasExcess)
 
     AccumulationOneResult(
       postState = finalState,
       deferredTransfers = newDeferred,
       yieldHash = yieldHash,
-      gasUsed = execResult.gasUsed,
+      gasUsed = gasUsed,
       provisions = context.getProvisions(execResult.exitReason),
       modifiedAccounts = context.getModifiedAccounts(execResult.exitReason),
-      cost = AccumulateCost.of(ExecCost(execResult.gasUsed, elapsed), compileNanos, meter)
+      cost = AccumulateCost.of(ExecCost(gasUsed, elapsed), compileNanos, meter)
     )
 
   private def creditTransfers(account: ServiceAccount, operands: List[AccumulationOperand]): ServiceAccount =

@@ -54,8 +54,8 @@ class JamnpWireSpec extends AnyFunSuite with Matchers:
     assume(ErasureCoding.isAvailable)
     val bundle = (0 until 5000).map(i => (i * 31 + 7).toByte).toArray
     val segments = (0 until 3).map(s => Array.tabulate(Csegmentsize.toInt)(i => (i + s).toByte))
-    val root = AvailabilitySpecifier.build(hash(0), bundle, segments, config).toOption.get.erasureRoot
-    val all = DaShards.buildAll(bundle, segments, config).toOption.get
+    val root = AvailabilitySpecifier.build(hash(0), bundle, segments, config.validatorCount).toOption.get.erasureRoot
+    val all = DaShards.buildAll(bundle, segments, config.validatorCount).toOption.get
     val v = config.validatorCount
     all.foreach { s =>
       withClue(s"shard ${s.shardIndex}: ") {

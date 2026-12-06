@@ -396,6 +396,14 @@ final class GrandpaVoter(
         case Some(_)                                       => best
         case None                                          => floor
 
+  private def auditedUpTo(g: Vote, floor: Vote): Vote =
+    val ascending = pathToBase(g.hash, floor).reverse
+    val audited = ascending.takeWhile((h, _) => chain.isAudited(h))
+    if audited.size == ascending.size then g
+    else
+      logger.debug(s"GRANDPA precommit held at ${audited.size} of ${ascending.size} blocks above the estimate: not audited")
+      audited.lastOption.flatMap((h, slot) => voteFor(h, slot)).getOrElse(floor)
+
   private def cast(kind: Int, vote: Vote): Unit =
     keys.filter(k => set.members.contains(k.ed25519Key)).foreach { k =>
       val signed = sign(kind, vote, current.round, set.setId, k)
@@ -549,7 +557,7 @@ final class GrandpaVoter(
         target.filter(g => chain.isAncestor(prevEstimate.hash, g.hash)).foreach { g =>
           if timedOut || completable(r) then
             r.precommitted = true
-            cast(Precommit, g)
+            cast(Precommit, auditedUpTo(g, prevEstimate))
         }
     if !checkFinality() && (r.precommitted || ourKey.isEmpty) && completable(r) then startRound(r.round + 1)
 

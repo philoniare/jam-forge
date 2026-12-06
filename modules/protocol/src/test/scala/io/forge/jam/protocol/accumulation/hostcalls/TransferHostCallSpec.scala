@@ -466,3 +466,28 @@ class TransferHostCallSpec extends HostCallTestBase:
       HostCallResult.OK
     balances(context, 100L) shouldBe ((100L, 150L))
   }
+
+  test("a deferred TRANSFER counts the gas above 2^63 - 1 (gasExcess) as remaining, and spends it first") {
+    def run(excess: Long, gasLimit: Long): (AccumulationContext, MockPvmInstance, ULong) =
+      val context = createTestContextWith(100L, Map(100L -> createTestAccount(10000L), 200L -> account(1000L)))
+      context.gasExcess = excess
+      val instance = createMockInstance(gas = 5000L)
+      val r = transfer(new AccumulationHostCalls(context, List.empty, testConfig), instance, Self, 200L, 0L, 500L, gasLimit)
+      (context, instance, r)
+
+    val (c1, i1, r1) = run(excess = 1000L, gasLimit = 5500L)
+    r1 shouldBe HostCallResult.OK
+    c1.gasExcess shouldBe 0L
+    i1.gas shouldBe 500L
+    c1.deferredTransfers.map(_.gasLimit) shouldBe List(5500L)
+
+    val (c2, i2, r2) = run(excess = Long.MinValue, gasLimit = Long.MinValue + 7L)
+    r2 shouldBe HostCallResult.OK
+    c2.gasExcess shouldBe 0L
+    i2.gas shouldBe 4993L
+
+    val (c3, i3, _) = run(excess = 100L, gasLimit = 6000L)
+    i3.isForcedOutOfGas shouldBe true
+    c3.gasExcess shouldBe 0L
+    c3.deferredTransfers shouldBe empty
+  }
