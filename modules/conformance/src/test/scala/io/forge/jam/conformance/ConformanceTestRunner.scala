@@ -36,6 +36,7 @@ class ConformanceTestRunner(
   private val stateStore = new StateStore(config)
   private var blockImporter: BlockImporter = _
   private var sessionFeatures: Int = 0
+  private var requestedFeatures: Int = 0
   private var currentTestIndex: Int = 0
 
   // In faulty mode, step 29 has an intentionally wrong expected state root
@@ -147,6 +148,7 @@ class ConformanceTestRunner(
 
   private def handlePeerInfo(info: PeerInfo): ProtocolMessage =
     val targetFeatures = Features.ALL_M1
+    requestedFeatures = info.fuzzFeatures.signed
     sessionFeatures = info.fuzzFeatures.signed & targetFeatures
 
     val hasAncestry = (sessionFeatures & Features.ANCESTRY) != 0
@@ -196,6 +198,7 @@ class ConformanceTestRunner(
       case (ProtocolMessage.PeerInfoMsg(a), ProtocolMessage.PeerInfoMsg(e)) =>
         // For peer_info, only compare versions (features may differ)
         a.fuzzVersion == e.fuzzVersion &&
+        (requestedFeatures & ~a.fuzzFeatures.signed) == 0 &&
         a.jamVersion.major == e.jamVersion.major &&
         a.jamVersion.minor == e.jamVersion.minor &&
         a.jamVersion.patch == e.jamVersion.patch

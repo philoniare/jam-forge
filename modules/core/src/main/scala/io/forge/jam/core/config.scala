@@ -148,7 +148,7 @@ object ChainConfig:
     contestDuration = 25,
     maxTicketsPerExtrinsic = 4,
     rotationPeriod = 5,
-    maxBlockGas = gasFromMs(170),
+    maxBlockGas = 800_000_000L,
     maxRefineGas = gasFromMs(1_250),
     maxLookupAnchorAge = 24L,
     ticketCutoff = 25,

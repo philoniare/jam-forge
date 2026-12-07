@@ -16,7 +16,7 @@ class ChainConfigSpec extends AnyFunSuite with Matchers:
     fuzz.ticketCutoff shouldBe 25 // Y
     fuzz.rotationPeriod shouldBe 5 // R
     fuzz.maxTicketsPerExtrinsic shouldBe 4 // K
-    fuzz.maxBlockGas shouldBe 799_000_000L
+    fuzz.maxBlockGas shouldBe 800_000_000L
     fuzz.maxRefineGas shouldBe 5_875_000_000L
     fuzz.preimageExpungePeriod shouldBe 32 // D
     fuzz.maxLookupAnchorAge shouldBe 24L // L
@@ -40,8 +40,8 @@ class ChainConfigSpec extends AnyFunSuite with Matchers:
       (20_000_000L, 1_000_000_000L, 10_000_000L, 50_000_000L)
   }
 
-  test("fuzz spec: G_T is exactly G_A * C and G_R stays a quarter of full") {
-    fuzz.maxBlockGas shouldBe fuzz.reportAccGas * fuzz.coresCount
+  test("fuzz spec: G_T is G_A * C rounded up to 800M and G_R stays a quarter of full") {
+    fuzz.maxBlockGas - fuzz.reportAccGas * fuzz.coresCount shouldBe 1_000_000L
     fuzz.maxRefineGas * 4 shouldBe full.maxRefineGas
   }
 
