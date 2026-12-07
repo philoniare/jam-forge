@@ -98,7 +98,7 @@ object ImportErrorText:
     case ReportErrorCode.BadErasureShards            => "erasure-coded shard count differs from the active validator count"
     case ReportErrorCode.OutOfOrderGuarantee         => "not sorted or unique guarantees"
     case ReportErrorCode.AnchorNotRecent             => "anchor is not recent"
-    case ReportErrorCode.BadServiceId                => "bad service id"
+    case ReportErrorCode.BadServiceId                => "bad service identifier"
     case ReportErrorCode.DependencyMissing           => "dependency missing"
     case ReportErrorCode.BadStateRoot                => "bad state root"
     case ReportErrorCode.WorkReportGasTooHigh        => "work report gas too high"
@@ -111,7 +111,7 @@ object ImportErrorText:
     case ReportErrorCode.RefineLoadTooHigh           => "refine load above the work-package limits"
     case ReportErrorCode.BadExportsCount             => "bad exports count"
     case ReportErrorCode.BundleTooBig                => "bundle length above the work-package limit"
-    case ReportErrorCode.AuthGasTooHigh              => "authorizer gas too high"
+    case ReportErrorCode.AuthGasTooHigh              => "authorizer gas used above the work-package limit"
     case ReportErrorCode.DuplicateGuarantors         => "duplicate guarantors"
 
   private def preimages(code: PreimageErrorCode): String = code match

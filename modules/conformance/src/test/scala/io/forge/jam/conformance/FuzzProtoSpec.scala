@@ -1,6 +1,6 @@
 package io.forge.jam.conformance
 
-import io.forge.jam.core.{ChainConfig, GpVersion}
+import io.forge.jam.core.GpVersion
 import org.scalatest.funspec.AnyFunSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -26,7 +26,7 @@ class FuzzProtoSpec extends AnyFunSpec with Matchers:
       it("should pass all no_forks test cases"):
         assume(Files.exists(noForksDir), s"Test directory not found: $noForksDir")
 
-        val runner = new ConformanceTestRunner(ChainConfig.TINY)
+        val runner = new ConformanceTestRunner(TraceSpec.current)
         val results = runner.runTests(noForksDir)
 
         val failures = results.collect { case f: TestResult.Failure => f }
@@ -56,7 +56,7 @@ class FuzzProtoSpec extends AnyFunSpec with Matchers:
       it("should pass all forks test cases"):
         assume(Files.exists(forksDir), s"Test directory not found: $forksDir")
 
-        val runner = new ConformanceTestRunner(ChainConfig.TINY, errorTextDivergences = Set(14, 27, 35, 51))
+        val runner = new ConformanceTestRunner(TraceSpec.current, errorTextDivergences = Set(15, 78))
         val results = runner.runTests(forksDir)
 
         val failures = results.collect { case f: TestResult.Failure => f }

@@ -33,7 +33,7 @@ class ConformanceTestRunner(
   errorTextDivergences: Set[Int] = Set.empty
 ):
   private given ChainConfig = config
-  private val stateStore = new StateStore()
+  private val stateStore = new StateStore(config)
   private var blockImporter: BlockImporter = _
   private var sessionFeatures: Int = 0
   private var currentTestIndex: Int = 0

@@ -22,7 +22,7 @@ import scala.util.Using
   * another traces directory instead.
   */
 class FuzzReportRegressionSpec extends AnyFunSuite with Matchers:
-  private val config = ChainConfig.TINY
+  private val config = TraceSpec.current
 
   private lazy val tracesRoot: Path =
     sys.env.get("JAM_FUZZ_REPORT_TRACES").map(Paths.get(_)).getOrElse(

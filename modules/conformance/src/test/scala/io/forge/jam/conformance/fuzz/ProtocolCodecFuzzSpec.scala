@@ -24,14 +24,19 @@ class ProtocolCodecFuzzSpec extends AnyFunSuite with Matchers:
 
   info(s"proto fuzz ${ProtoFuzzParams.describe}")
 
-  private def decodeMsg(bytes: Array[Byte]): (Array[Byte], Int) =
-    val (msg, used) = ProtocolMessage.decodeMessage(JamBytes.wrap(bytes), 0, config)
-    (ProtocolMessage.encodeMessage(msg, config).toArray, used)
+  private def decodeMsgIn(spec: ChainConfig)(bytes: Array[Byte]): (Array[Byte], Int) =
+    val (msg, used) = ProtocolMessage.decodeMessage(JamBytes.wrap(bytes), 0, spec)
+    (ProtocolMessage.encodeMessage(msg, spec).toArray, used)
+
+  private def decodeMsg(bytes: Array[Byte]): (Array[Byte], Int) = decodeMsgIn(examplesConfig)(bytes)
 
   private lazy val examplesRoot: Option[Path] =
     val root = Paths.get(baseDir, "jam-conformance", "fuzz-proto", "examples")
     Option.when(Files.isDirectory(root))(Using.resource(Files.list(root))(_.iterator().asScala.toList))
       .flatMap(_.filter(Files.isDirectory(_)).sortBy(_.getFileName.toString).lastOption)
+
+  private lazy val examplesConfig: ChainConfig =
+    examplesRoot.map(r => TraceSpec.forVersion(r.getFileName.toString)).getOrElse(TraceSpec.current)
 
   private lazy val examples: List[Path] =
     examplesRoot.toList.flatMap { root =>
@@ -67,8 +72,8 @@ class ProtocolCodecFuzzSpec extends AnyFunSuite with Matchers:
     requireExamples()
     for p <- decodable.take(40) do
       val bytes = Files.readAllBytes(p)
-      val (msg, _) = ProtocolMessage.decodeMessage(JamBytes.wrap(bytes), 0, config)
-      val framed = ProtocolMessage.encodeWithFrame(msg, config)
+      val (msg, _) = ProtocolMessage.decodeMessage(JamBytes.wrap(bytes), 0, examplesConfig)
+      val framed = ProtocolMessage.encodeWithFrame(msg, examplesConfig)
       ByteBuffer.wrap(framed, 0, 4).order(ByteOrder.LITTLE_ENDIAN).getInt shouldBe bytes.length
       framed.drop(4) shouldBe bytes
   }
@@ -149,7 +154,7 @@ class ProtocolCodecFuzzSpec extends AnyFunSuite with Matchers:
       }
       if i < 30 then seeds += bytes
     val mutants = seeds.result().iterator.flatMap(b => ProtoMutations.all(b, rnd, 40, 1024))
-    val (findings, _) = harness.run("generated", decodeMsg, mutants)
+    val (findings, _) = harness.run("generated", decodeMsgIn(config), mutants)
     withClue(findings.mkString("\n"))(findings shouldBe empty)
   }
 

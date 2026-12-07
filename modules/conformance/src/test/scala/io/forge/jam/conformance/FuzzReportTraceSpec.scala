@@ -32,7 +32,6 @@ class FuzzReportTraceSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
   // Base directory for test vectors
   private val baseDir = sys.props.getOrElse("jam.base.dir", System.getProperty("user.dir"))
   private val versionDir = Paths.get(baseDir, "jam-conformance", "fuzz-reports", GpVersion.Name)
-  // TINY-config traces
   private val tracesDir = versionDir.resolve("traces")
   // FULL-config traces
   private val fullTracesDir = versionDir.resolve("full-traces")
@@ -71,9 +70,9 @@ class FuzzReportTraceSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
     describe("single trace validation"):
 
       it("should successfully import the configured target trace file"):
-        requireCorpusPath(tracesDir, "TINY traces directory")
+        requireCorpusPath(tracesDir, s"${TraceSpec.currentName} traces directory")
 
-        val runner = new JsonTraceRunner(ChainConfig.TINY, verbose = true, compareKeyvals = compareKeyvals)
+        val runner = new JsonTraceRunner(TraceSpec.current, verbose = true, compareKeyvals = compareKeyvals)
 
         // A debugging aid: -Djam.fuzz.target=<traceId>/<fileName> names the step to replay, and that file is then
         // required. Without it, replay the first step of the first trace directory in the corpus.
@@ -86,7 +85,7 @@ class FuzzReportTraceSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
             requireCorpusPath(file, s"Target trace file $targetTraceId/$targetFileName (-Djam.fuzz.target)")
             file
           case None =>
-            requireTraceDirs(tracesDir, "TINY traces directory").flatMap(stepFiles).headOption.map(_.toPath).getOrElse(
+            requireTraceDirs(tracesDir, s"${TraceSpec.currentName} traces directory").flatMap(stepFiles).headOption.map(_.toPath).getOrElse(
               missingCorpus(s"[FUZZ-CORPUS MISSING] no trace step files found, skipping (1 suite skipped): $tracesDir")
             )
         info(s"target: ${tracesDir.relativize(targetFile)}")
@@ -106,11 +105,11 @@ class FuzzReportTraceSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
     describe("full trace directory validation"):
 
       it("should pass all traces in a single trace directory"):
-        requireCorpusPath(tracesDir, "TINY traces directory")
+        requireCorpusPath(tracesDir, s"${TraceSpec.currentName} traces directory")
 
-        val runner = new JsonTraceRunner(ChainConfig.TINY, verbose = false, compareKeyvals = compareKeyvals)
+        val runner = new JsonTraceRunner(TraceSpec.current, verbose = false, compareKeyvals = compareKeyvals)
 
-        val firstTraceDir = requireTraceDirs(tracesDir, "TINY traces directory").headOption
+        val firstTraceDir = requireTraceDirs(tracesDir, s"${TraceSpec.currentName} traces directory").headOption
 
         val results = runner.runTraceDirectory(firstTraceDir.get.toPath)
 
@@ -139,10 +138,10 @@ class FuzzReportTraceSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
     describe("all traces validation"):
 
       it(s"should pass all v${GpVersion.Name} fuzz report traces"):
-        requireCorpusPath(tracesDir, "TINY traces directory")
-        requireTraceDirs(tracesDir, "TINY traces directory")
+        requireCorpusPath(tracesDir, s"${TraceSpec.currentName} traces directory")
+        requireTraceDirs(tracesDir, s"${TraceSpec.currentName} traces directory")
 
-        val runner = new JsonTraceRunner(ChainConfig.TINY, verbose = false, compareKeyvals = compareKeyvals)
+        val runner = new JsonTraceRunner(TraceSpec.current, verbose = false, compareKeyvals = compareKeyvals)
         val results = runner.runAllTraces(tracesDir)
 
         val successes = results.collect { case s: JsonTraceResult.Success => s }
@@ -185,9 +184,9 @@ class FuzzReportTraceSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
     describe("selective trace validation"):
 
       it("should pass first 5 traces (quick check)"):
-        requireCorpusPath(tracesDir, "TINY traces directory")
+        requireCorpusPath(tracesDir, s"${TraceSpec.currentName} traces directory")
 
-        val runner = new JsonTraceRunner(ChainConfig.TINY, verbose = true, compareKeyvals = compareKeyvals)
+        val runner = new JsonTraceRunner(TraceSpec.current, verbose = true, compareKeyvals = compareKeyvals)
         val results = runner.runAllTraces(tracesDir, maxTraces = 5)
 
         val successes = results.collect { case s: JsonTraceResult.Success => s }
