@@ -192,7 +192,8 @@ object Main extends LazyLogging:
       telemetry = opts.get("telemetry").map(parseHostPort(_).fold(fail, a => new InetSocketAddress(a.getHostString, a.getPort))),
       submitPort = opts.get("submit-port").map(_.toInt),
       syncFrom = syncFrom.map(_._1),
-      syncFromSetId = syncFrom.flatMap(_._2)
+      syncFromSetId = syncFrom.flatMap(_._2),
+      auditWireFormat = opts.get("jamnp-audit-format").flatMap(AuditWireFormat.parse).getOrElse(AuditWireFormat.Legacy)
     )
 
     try io.forge.jam.vrfs.NativeCpu.check()
@@ -421,7 +422,7 @@ object Main extends LazyLogging:
       "data-path", "mode", "peer-id", "external-ip", "listen-ip", "port", "telemetry", "dev-validator",
       "pvm-backend", "finality-mode", "rpc-listen-ip", "rpc-port",
       "sync-from", "metrics-port", "metrics-listen-ip", "rpc-methods", "finality-peers", "submit-port", "era-start",
-      "bandersnatch-key", "ed25519-key"
+      "bandersnatch-key", "ed25519-key", "jamnp-audit-format"
     ) + ("-d" -> "data-path"),
     repeated = longs("key-seed-file", "bootnode", "rpc-allow-origin"),
     flags = HelpFlags ++ Map("-t" -> "--temp") ++ List(
@@ -524,6 +525,7 @@ object Main extends LazyLogging:
       _ <- oneOf("pvm-backend", PvmBackends)
       _ <- oneOf("finality-mode", List("dummy", "grandpa"))
       _ <- oneOf("rpc-methods", List("safe", "unsafe", "auto"))
+      _ <- oneOf("jamnp-audit-format", AuditWireFormat.Names)
       _ <- opts.get("peer-id").filter(NodeIdentity.fromAltName(_).isEmpty).map(v =>
         s"invalid value '$v' for '--peer-id <PEER_ID>': expected 'e' and 52 base-32 digits (as gen-keys and list-keys print it)"
       ).toLeft(())
@@ -643,6 +645,9 @@ object Main extends LazyLogging:
       |      --submit-port <PORT>           Loopback preimage endpoint (POST /preimage/<service-id>)
       |      --reuse-port                   SO_REUSEPORT on the listening socket
       |      --era-start <UNIX_SECONDS>     Start of the JAM common era, for devnets whose genesis starts now
+      |      --jamnp-audit-format <FORMAT>  Wire format of audit announcements and judgments (CE 144/145): legacy
+      |                                     (JAMNP-S before the 2026-11 rework) or current
+      |                                     [default: legacy]
       |      --fault-tamper-reports         Testing only: guarantee wrong reports, to exercise disputes""".stripMargin
 
   private[node] val CommandUsage: Map[String, String] = Map(

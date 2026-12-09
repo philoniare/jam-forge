@@ -88,8 +88,8 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       auditor.shutdown()
       auditor = make()
 
-    def connect(keys: ValidatorKeySet, failFirst: Int = 0): Peer =
-      val peer = new Peer
+    def connect(keys: ValidatorKeySet, failFirst: Int = 0, perStream: Int = 1): Peer =
+      val peer = new Peer(perStream)
       val (toPeer, _) = Loopback.pair(new Array[Byte](32), keys.ed25519Public, _ => None, peer.handlers)
       distribution.trackConnection(new Flaky(toPeer, new AtomicInteger(failFirst), peer.opens))
       peer
@@ -157,7 +157,7 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       messages.foreach(stream.send)
       stream.finish()
 
-  private final class Peer:
+  private final class Peer(perStream: Int = 1):
     val announcements = new ConcurrentLinkedQueue[Array[Byte]]()
     val judgments = new ConcurrentLinkedQueue[Array[Byte]]()
     val opens = new AtomicInteger()
@@ -165,9 +165,11 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
     val handlers: Byte => Option[PeerStreamHandler] = kind =>
       if kind == StreamKind.AuditAnnouncement then
         Some((_: PeerConnection, stream: MessageStream) =>
+          var n = 0
           stream.onMessage { m =>
             announcements.add(m)
-            stream.finish()
+            n += 1
+            if n == perStream then stream.finish()
           }
           ()
         )
@@ -209,7 +211,8 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       vrfSign: (Array[Byte], Array[Byte], Array[Byte]) => Array[Byte],
       audit: Option[WorkReport => Option[Boolean]] = None,
       egressOf: () => ExecutorService = () => Executors.newSingleThreadExecutor(),
-      maxResendsPerTick: Int = AuditorService.MaxResendsPerTick
+      maxResendsPerTick: Int = AuditorService.MaxResendsPerTick,
+      wireFormat: AuditWireFormat = AuditWireFormat.Current
   )(body: Fixture => Unit): Unit =
     val genesis = loadGenesis().getOrElse(cancel("dev genesis (jamtestvectors/traces/fuzzy/genesis.json) not available"))
     val spec = ChainSpec(
@@ -272,7 +275,8 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
           threads = threads,
           vrfSign = vrfSign,
           audit = audit,
-          maxResendsPerTick = maxResendsPerTick
+          maxResendsPerTick = maxResendsPerTick,
+          wireFormat = wireFormat
         )
       val f = Fixture(make, chain, store, block, blockHash, Hashing.blake2b256(report.encode.toArray), now, ticks, hold, node.distribution, step, node.pools, report)
       try body(f)
@@ -506,10 +510,11 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
   private def withOwnJudgment(
       audits: AtomicInteger = new AtomicInteger(),
       egressOf: () => ExecutorService = () => Executors.newSingleThreadExecutor(),
-      maxResendsPerTick: Int = AuditorService.MaxResendsPerTick
+      maxResendsPerTick: Int = AuditorService.MaxResendsPerTick,
+      wireFormat: AuditWireFormat = AuditWireFormat.Current
   )(body: Fixture => Unit): Unit =
     val audit: WorkReport => Option[Boolean] = _ => { audits.incrementAndGet(); Some(true) }
-    withAuditorKeys(Seq(devKeys(1)), BandersnatchWrapper.thinVrfSign, Some(audit), egressOf, maxResendsPerTick) { f =>
+    withAuditorKeys(Seq(devKeys(1)), BandersnatchWrapper.thinVrfSign, Some(audit), egressOf, maxResendsPerTick, wireFormat) { f =>
       f.track()
       f.settle()
       eventually("our positive judgment") { f.drain(); f.auditor.judgesOf(f.report)._1 == Set(1) }
@@ -769,4 +774,97 @@ class AuditorTranchesSpec extends AnyFunSuite with Matchers with NodeFixture:
       audits.get shouldBe 1
       f.auditor.auditedStateConsistent shouldBe true
     }
+  }
+
+  private def legacyHead(f: Fixture, signer: Int, tranche: Int, items: Seq[(Int, Hash)] = Nil): Array[Byte] =
+    val listed = if items.isEmpty then Seq(0 -> f.report) else items
+    val sig = Ed25519ZebraWrapper.sign(ValidatorKeySet.dev(signer).ed25519Secret, Legacy.announcementMessage(tranche, listed, f.blockHash))
+    Legacy.Head(f.blockHash, tranche, listed, sig).encode
+
+  private def gp08Later(f: Fixture, v: Int, tranche: Int): Array[Byte] =
+    BandersnatchWrapper.thinVrfSign(devKeys(v).bandersnatchSecret, Legacy.laterInput(f.y, f.report, tranche), Array.emptyByteArray)
+
+  test("legacy format: our announcement goes out as head and evidence, signed with our Ed25519 key, our judgment as one message") {
+    withOwnJudgment(wireFormat = AuditWireFormat.Legacy) { f =>
+      val peer = f.connect(devKeys(2), perStream = 2)
+      eventually("the announcement and judgment to reach the peer")(peer.received == (2, 1))
+      val Array(head, evidence) = peer.announcements.toArray(Array.empty[Array[Byte]]): @unchecked
+      val Right(h) = Legacy.decodeHead(head): @unchecked
+      (h.header, h.tranche, h.items) shouldBe (f.blockHash, 0, Seq(0 -> f.report))
+      io.forge.jam.crypto.Ed25519.verify(devKeys(1).ed25519Public, h.signed, h.signature) shouldBe true
+      BandersnatchVrf.thinVrfVerify(devKeys(1).bandersnatchPublic, initialInput(f.y), Array.emptyByteArray, evidence)
+        .isDefined shouldBe true
+      val Right(j) = Legacy.decodeJudgmentHead(peer.judgments.peek): @unchecked
+      (j.validator, j.valid, j.reportHash) shouldBe (1, true, f.report)
+      peer.judgments.peek.toSeq shouldBe AuditFlood.judgment(1, devKeys(1), f.report, valid = true).toSeq
+    }
+  }
+
+  test("legacy format: our announcements come back from the store after a restart, still in the legacy format") {
+    withOwnJudgment(wireFormat = AuditWireFormat.Legacy) { f =>
+      f.restart()
+      f.track()
+      val peer = f.connect(devKeys(2), perStream = 2)
+      eventually("the restored announcement to reach the peer")(peer.announcements.size == 2)
+      val Right(h) = Legacy.decodeHead(peer.announcements.peek): @unchecked
+      (h.tranche, h.items) shouldBe (0, Seq(0 -> f.report))
+    }
+  }
+
+  test("legacy format: a peer's announcement counts under the peer's index; a later tranche under its tranche") {
+    withAuditorKeys(Nil, BandersnatchWrapper.thinVrfSign, wireFormat = AuditWireFormat.Legacy) { f =>
+      def from(v: Int) = devKeys(v).ed25519Public
+      f.auditor.receiveLegacyAnnouncement(from(2), legacyHead(f, 2, 0), f.s0(2)) shouldBe true
+      f.track()
+      f.settle()
+      f.auditor.announcersOf(f.report, 0) shouldBe Set(2)
+      f.auditor.receiveLegacyAnnouncement(from(4), legacyHead(f, 5, 0), f.s0(4)) shouldBe true
+      f.auditor.receiveLegacyAnnouncement(ValidatorKeySet.dev(9).ed25519Public, legacyHead(f, 9, 0), f.s0(4))
+      f.auditor.receiveLegacyAnnouncement(from(4), legacyHead(f, 4, 0), f.s0(4).dropRight(1)) shouldBe true
+      f.drain()
+      f.auditor.announcersOf(f.report, 0) shouldBe Set(2)
+      val noShow = Array[Byte](2, 0) ++ io.forge.jam.core.codec.JamCodecs.encodeCompactInteger(1L) ++
+        Array[Byte](0, 0) ++ f.report.bytes.toArray ++ new Array[Byte](64)
+      val evidence = gp08Later(f, 3, 1) ++ io.forge.jam.core.codec.JamCodecs.encodeCompactInteger(1L) ++ noShow
+      f.auditor.receiveLegacyAnnouncement(from(3), legacyHead(f, 3, 1), evidence) shouldBe true
+      eventually("validator 3 in tranche 1") { f.drain(); f.auditor.announcersOf(f.report, 1) == Set(3) }
+      val n = f.trancheOf(4)
+      f.auditor.receiveLegacyAnnouncement(from(4), legacyHead(f, 4, n), Legacy.encodeLaterEvidence(Seq(f.sr(4)))) shouldBe true
+      eventually("validator 4 in its tranche") { f.drain(); f.auditor.announcersOf(f.report, n).contains(4) }
+      f.auditor.receiveLegacyAnnouncement(from(5), legacyHead(f, 5, 2), Legacy.encodeLaterEvidence(Seq(gp08Later(f, 5, 1))))
+      f.drain()
+      f.auditor.announcersOf(f.report, 2) should not contain 5
+      f.auditor.auditedStateConsistent shouldBe true
+    }
+  }
+
+  test("legacy format: a negative judgment's guarantee comes in a second message") {
+    withAuditorKeys(Nil, BandersnatchWrapper.thinVrfSign, wireFormat = AuditWireFormat.Legacy) { f =>
+      f.track()
+      f.settle()
+      f.publish(devKeys(4), Legacy.encodeJudgment(f.judgment(4, valid = false, Some(f.signedGuarantee(Seq(2, 3)))))*)
+      f.publish(devKeys(5), Legacy.encodeJudgment(f.judgment(5, valid = true))*)
+      eventually("both judgments") { f.drain(); f.auditor.judgesOf(f.report) == (Set(5), Set(4)) }
+    }
+  }
+
+  test("resends to a peer whose connection keeps being replaced back off exponentially, and start over once it is stable") {
+    val b = new AuditorService.PeerBackoff
+    val key = JamBytes(devKeys(2).ed25519Public)
+    b.allows(key, connection = 1L, now = 0L) shouldBe true
+    b.allows(key, 1L, 10_000L) shouldBe true
+    var now = 10_000L
+    (1 to 8).foreach { n =>
+      b.allows(key, n + 1L, now) shouldBe false
+      b.strikes(key) shouldBe n
+      val hold = AuditorService.backoff(n)
+      hold shouldBe math.min(AuditorService.ResendMaxMillis, AuditorService.ResendBaseMillis << (n - 1))
+      b.allows(key, n + 1L, now + hold - 1) shouldBe false
+      b.allows(key, n + 1L, now + hold) shouldBe true
+      now += hold
+    }
+    now += AuditorService.ResendStableMillis
+    b.allows(key, 100L, now) shouldBe false
+    b.strikes(key) shouldBe 1
+    b.allows(key, 100L, now + AuditorService.ResendBaseMillis) shouldBe true
   }

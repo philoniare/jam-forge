@@ -40,7 +40,8 @@ final class AuditorService(
     finalityLagSlots: Long = AuditorService.FinalityLagSlots,
     maxResendsPerTick: Int = AuditorService.MaxResendsPerTick,
     telemetry: Option[Telemetry] = None,
-    forwardTargets: Option[() => Iterable[PeerConnection]] = None
+    forwardTargets: Option[() => Iterable[PeerConnection]] = None,
+    wireFormat: AuditWireFormat = AuditWireFormat.Current
 ) extends LazyLogging:
 
   import AuditSelection.*
@@ -264,8 +265,11 @@ final class AuditorService(
         if own.contains(v) then t.announcedByUs.getOrElseUpdate(v, mutable.Set.empty) += report
       else if kind == AuditorService.OutgoingRecord then
         val core = b.getInt
-        if own.contains(v) then
-          t.outgoing.put((v, core), new AuditorService.Outgoing(StreamKind.AuditAnnouncement, List(rest(b))))
+        own.get(v).foreach { keys =>
+          decodeAnnouncements(rest(b)).toOption.flatMap(_.headOption).flatMap(announcementWire(t, keys, _)).foreach {
+            messages => t.outgoing.put((v, core), new AuditorService.Outgoing(StreamKind.AuditAnnouncement, messages))
+          }
+        }
       else
         val valid = b.get() == 1
         val report = Hash(rest(b).take(32))
@@ -349,13 +353,21 @@ final class AuditorService(
       if byTranche && !byNegative && !sent.contains(h) then
         if cr == 0 then
           sent ++= a0
-          announce(t, v, Announcement(t.hash, v, Intent.Initial, s0), a0.toSeq.map(_ -> 0), -1, now)
+          announce(t, v, keys, Announcement(t.hash, v, Intent.Initial, s0), a0.toSeq.map(_ -> 0), -1, now)
         else
           sent += h
-          later.foreach((_, s) => announce(t, v, Announcement(t.hash, v, Intent.Later(c), s), Seq(h -> cr), c, now))
+          later.foreach((_, s) => announce(t, v, keys, Announcement(t.hash, v, Intent.Later(c), s), Seq(h -> cr), c, now))
     }
 
-  private def announce(t: Tracked, v: Int, a: Announcement, covered: Seq[(Hash, Int)], core: Int, now: Long): Unit =
+  private def announce(
+      t: Tracked,
+      v: Int,
+      keys: ValidatorKeySet,
+      a: Announcement,
+      covered: Seq[(Hash, Int)],
+      core: Int,
+      now: Long
+  ): Unit =
     t.accepted += ((v, a.intent))
     covered.foreach((h, n) => recordAnnouncement(t, h, n, v, core, now))
     val message = encodeAnnouncements(Seq(a))
@@ -371,9 +383,31 @@ final class AuditorService(
             .array()
       )
     )
-    val out = new AuditorService.Outgoing(StreamKind.AuditAnnouncement, List(message))
-    t.outgoing.put((v, core), out)
-    broadcast(out)
+    announcementWire(t, keys, a) match
+      case Some(messages) =>
+        val out = new AuditorService.Outgoing(StreamKind.AuditAnnouncement, messages)
+        t.outgoing.put((v, core), out)
+        broadcast(out)
+      case None =>
+        logger.debug(s"announcement of validator $v (${a.intent}) for ${t.hash.toHex.take(18)} has no $wireFormat encoding: not sent")
+
+  private def announcementWire(t: Tracked, keys: ValidatorKeySet, a: Announcement): Option[List[Array[Byte]]] =
+    wireFormat match
+      case AuditWireFormat.Current => Some(List(encodeAnnouncements(Seq(a))))
+      case AuditWireFormat.Legacy =>
+        val y = BandersnatchVrf.getVrfOutput(a.signature)
+        val shape: Option[(Int, Seq[(Int, Hash)], Array[Byte])] = a.intent match
+          case Intent.Initial =>
+            y.map(out => (0, initialCores(t.q, out).flatMap(c => t.reportHashes(c).map(c -> _)), a.signature))
+          case Intent.Later(core) =>
+            for
+              out <- y
+              h <- t.reportHashes.lift(core).flatten
+            yield (laterTranche(out, t.validators.size), Seq(core -> h), Legacy.encodeLaterEvidence(Seq(a.signature)))
+        shape.filter((n, items, _) => n <= Legacy.MaxTranche && items.nonEmpty).map { (n, items, evidence) =>
+          val signature = Ed25519ZebraWrapper.sign(keys.ed25519Secret, Legacy.announcementMessage(n, items, t.hash))
+          List(Legacy.Head(t.hash, n, items, signature).encode, evidence)
+        }
 
   private def recordAnnouncement(t: Tracked, h: Hash, n: Int, v: Int, core: Int, receivedAt: Long): Unit =
     if remember(t, h, n, v, receivedAt) then
@@ -655,34 +689,79 @@ final class AuditorService(
 
   def auditAnnouncementHandler: io.forge.jam.network.PeerStreamHandler =
     (conn: PeerConnection, stream: MessageStream) =>
-      var received = false
-      stream.onMessage { msg =>
-        if !received then
-          received = true
-          // Reset: the audit thread has too much waiting to take it.
-          if receiveAnnouncements(conn.peerKey, msg, conn) then stream.finish() else stream.reset()
-      }
+      // Reset: the audit thread has too much waiting to take it.
+      wireFormat match
+        case AuditWireFormat.Current =>
+          var received = false
+          stream.onMessage { msg =>
+            if !received then
+              received = true
+              if receiveAnnouncements(conn.peerKey, msg, conn) then stream.finish() else stream.reset()
+          }
+        case AuditWireFormat.Legacy =>
+          var head: Array[Byte] = null
+          var received = false
+          stream.onMessage { msg =>
+            if !received then
+              if head == null then head = msg
+              else
+                received = true
+                if receiveLegacyAnnouncement(conn.peerKey, head, msg, conn) then stream.finish() else stream.reset()
+          }
 
   private[node] def receiveAnnouncements(peer: Array[Byte], msg: Array[Byte], source: AnyRef = null): Boolean =
-    val receivedAt = clock()
     decodeAnnouncements(msg) match
       case Left(err) =>
-        logger.debug(s"CE144 from ${JamNode.hex(peer).take(16)}: $err")
+        malformed("CE144", peer, err)
         true
       case Right(as) if as.size > AuditorService.MaxAnnouncementsPerMessage =>
         logger.debug(s"CE144 from ${JamNode.hex(peer).take(16)}: ${as.size} announcements in one message, dropped")
         true
-      case Right(as) =>
-        val admission = intake.submit(exec, msg.length.toLong, source) {
-          guarded {
-            as.foreach { a =>
-              if tracked.contains(a.header) then applyAnnouncement(peer, a, receivedAt)
-              else keepAnnouncement(Ed25519PublicKey(peer), a, receivedAt)
+      case Right(as) => admitAnnouncements(peer, as, msg.length.toLong, source)
+
+  private[node] def receiveLegacyAnnouncement(
+      peer: Array[Byte],
+      head: Array[Byte],
+      evidence: Array[Byte],
+      source: AnyRef = null
+  ): Boolean =
+    val parsed =
+      for
+        h <- Legacy.decodeHead(head)
+        sigs <-
+          if h.tranche == 0 then
+            Either.cond(evidence.length == BandersnatchSignatureSize, Seq(evidence), s"tranche-0 evidence of ${evidence.length} bytes")
+          else Legacy.decodeLaterEvidence(evidence, h.items.size)
+      yield (h, sigs)
+    parsed match
+      case Left(err) =>
+        malformed("CE144", peer, err)
+        true
+      case Right((h, _)) if !Ed25519.verify(peer, h.signed, h.signature) =>
+        logger.warn(s"rejected CE144 from ${JamNode.hex(peer).take(16)} for ${h.header.toHex.take(18)}: bad Ed25519 signature")
+        misbehaved(peer, Offence.BadSignature)
+        true
+      case Right((h, sigs)) =>
+        val as =
+          if h.tranche == 0 then Seq(Announcement(h.header, -1, Intent.Initial, sigs.head))
+          else
+            h.items.zip(sigs).map { case ((core, report), s) =>
+              Announcement(h.header, -1, Intent.Later(core), s, h.tranche, Some(report))
             }
-          }
+        admitAnnouncements(peer, as, (head.length + evidence.length).toLong, source)
+
+  private def admitAnnouncements(peer: Array[Byte], as: Seq[Announcement], bytes: Long, source: AnyRef): Boolean =
+    val receivedAt = clock()
+    val admission = intake.submit(exec, bytes, source) {
+      guarded {
+        as.foreach { a =>
+          if tracked.contains(a.header) then applyAnnouncement(peer, a, receivedAt)
+          else keepAnnouncement(Ed25519PublicKey(peer), a, receivedAt)
         }
-        if admission == WorkGate.Admission.Full then as.foreach(a => refusedAnnouncements.note(a.header))
-        admission == WorkGate.Admission.Admitted
+      }
+    }
+    if admission == WorkGate.Admission.Full then as.foreach(a => refusedAnnouncements.note(a.header))
+    admission == WorkGate.Admission.Admitted
 
   /** Keep an announcement for a block we have not imported, which cannot be checked without the block. */
   private def keepAnnouncement(peer: Ed25519PublicKey, a: Announcement, receivedAt: Long): Unit =
@@ -723,25 +802,41 @@ final class AuditorService(
     pendingJudgments.filterInPlace((_, mine) => mine.nonEmpty)
     out
 
-  private def applyAnnouncement(peer: Array[Byte], a: Announcement, receivedAt: Long): Unit =
-    tracked.get(a.header).foreach { t =>
-      val v = a.validator
-      if v >= t.validators.size then logger.debug(s"CE144 from validator $v, outside the set: dropped")
-      else if t.accepted((v, a.intent)) then ()
-      else
-        a.intent match
-          case Intent.Initial if t.verifyingInitial.contains(v) =>
-            t.verifyingInitial(v) += (() => applyAnnouncement(peer, a, receivedAt))
-          case Intent.Later(core) if t.reportHashes.lift(core).flatten.isEmpty =>
-            logger.debug(s"CE144 from validator $v for core $core, which has no report: dropped")
-          case _ =>
-            val attempt = t.attempts.getOrElse((v, a.intent), 0) + 1
-            t.attempts.update((v, a.intent), attempt)
-            if attempt > AuditorService.AttemptsPerAnnouncer then
-              logger.debug(s"CE144 from validator $v (${a.intent}): attempt $attempt, not verified")
-            else if a.intent == Intent.Initial && verifyAside then verifyInitialAside(t, peer, a, receivedAt)
-            else concludeAnnouncement(t, peer, a, receivedAt, covers(t, a, onCaller = false))
-    }
+  private def resolved(t: Tracked, peer: Array[Byte], a: Announcement): Option[Announcement] =
+    if a.validator >= 0 then Some(a)
+    else
+      val v = t.validators.indexWhere(java.util.Arrays.equals(_, peer))
+      val listed = a.intent match
+        case Intent.Later(core) => a.legacyReport.isEmpty || t.reportHashes.lift(core).flatten == a.legacyReport
+        case Intent.Initial     => true
+      if v < 0 then
+        logger.debug(s"CE144 from ${JamNode.hex(peer).take(16)}, not in the validator set of ${t.hash.toHex.take(18)}: dropped")
+        None
+      else if !listed then
+        logger.debug(s"CE144 from validator $v lists a report that is not on core ${a.intent}: dropped")
+        None
+      else Some(a.copy(validator = v))
+
+  private def applyAnnouncement(peer: Array[Byte], received: Announcement, receivedAt: Long): Unit =
+    tracked.get(received.header).foreach(t => resolved(t, peer, received).foreach(applyResolved(t, peer, _, receivedAt)))
+
+  private def applyResolved(t: Tracked, peer: Array[Byte], a: Announcement, receivedAt: Long): Unit =
+    val v = a.validator
+    if v >= t.validators.size then logger.debug(s"CE144 from validator $v, outside the set: dropped")
+    else if t.accepted((v, a.intent)) then ()
+    else
+      a.intent match
+        case Intent.Initial if t.verifyingInitial.contains(v) =>
+          t.verifyingInitial(v) += (() => applyAnnouncement(peer, a, receivedAt))
+        case Intent.Later(core) if t.reportHashes.lift(core).flatten.isEmpty =>
+          logger.debug(s"CE144 from validator $v for core $core, which has no report: dropped")
+        case _ =>
+          val attempt = t.attempts.getOrElse((v, a.intent), 0) + 1
+          t.attempts.update((v, a.intent), attempt)
+          if attempt > AuditorService.AttemptsPerAnnouncer then
+            logger.debug(s"CE144 from validator $v (${a.intent}): attempt $attempt, not verified")
+          else if a.intent == Intent.Initial && verifyAside then verifyInitialAside(t, peer, a, receivedAt)
+          else concludeAnnouncement(t, peer, a, receivedAt, covers(t, a, onCaller = false))
 
   private def covers(t: Tracked, a: Announcement, onCaller: Boolean): Option[Seq[(Hash, Int)]] =
     val key = t.bandersnatch(a.validator)
@@ -752,10 +847,19 @@ final class AuditorService(
           .thinVrfVerify(key, initialInput(t.vrfOutput), Array.emptyByteArray, a.signature, onCaller = onCaller)
           .map(y => initialCores(t.q, y).flatMap(t.reportHashes(_)).map(_ -> 0))
       case Intent.Later(core) =>
-        for
-          h <- t.reportHashes.lift(core).flatten
-          y <- BandersnatchVrf.thinVrfVerify(key, reportInput(t.vrfOutput, h), Array.emptyByteArray, a.signature, onCaller = onCaller)
-        yield Seq(h -> laterTranche(y, t.validators.size))
+        t.reportHashes.lift(core).flatten.flatMap { h =>
+          BandersnatchVrf
+            .thinVrfVerify(key, reportInput(t.vrfOutput, h), Array.emptyByteArray, a.signature, onCaller = onCaller)
+            .map(y => Seq(h -> laterTranche(y, t.validators.size)))
+            .orElse {
+              if a.legacyTranche <= 0 then None
+              else
+                checks.vrfs.incrementAndGet()
+                BandersnatchVrf
+                  .thinVrfVerify(key, Legacy.laterInput(t.vrfOutput, h, a.legacyTranche), Array.emptyByteArray, a.signature, onCaller = onCaller)
+                  .map(_ => Seq(h -> a.legacyTranche))
+            }
+        }
 
   private def verifyInitialAside(t: Tracked, peer: Array[Byte], a: Announcement, receivedAt: Long): Unit =
     val v = a.validator
@@ -804,6 +908,8 @@ final class AuditorService(
         updateAudited(t, items.map(_._1))
       case Some(_) =>
         logger.debug(s"CE144 from validator ${a.validator} for ${t.hash.toHex.take(18)} covers no report: dropped")
+      case None if a.legacyTranche > 0 =>
+        logger.warn(s"CE144 from validator ${a.validator} for ${t.hash.toHex.take(18)} (tranche ${a.legacyTranche}, ${a.intent}): VRF signature not verified, dropped")
       case None =>
         logger.warn(s"rejected CE144 from validator ${a.validator} for ${t.hash.toHex.take(18)} (${a.intent}): bad VRF signature")
         misbehaved(peer, Offence.BadSignature)
@@ -855,8 +961,12 @@ final class AuditorService(
     val guarantee = if valid then None else guaranteeFor(reportHash)
     Option.when(valid || guarantee.nonEmpty) {
       val judgment = Judgment(epochIndex, v, guarantee, reportHash, signature)
-      new AuditorService.Outgoing(StreamKind.JudgmentPublication, List(encodeJudgments(Seq(judgment))))
+      new AuditorService.Outgoing(StreamKind.JudgmentPublication, judgmentWire(judgment))
     }
+
+  private def judgmentWire(j: Judgment): List[Array[Byte]] = wireFormat match
+    case AuditWireFormat.Current => List(encodeJudgments(Seq(j)))
+    case AuditWireFormat.Legacy  => Legacy.encodeJudgment(j)
 
   private def guaranteeFor(reportHash: Hash): Option[Guarantee] =
     pools.guaranteeOf(reportHash).map((slot, signed) => Guarantee(slot, signed)).orElse(receivedGuarantees.get(reportHash))
@@ -894,19 +1004,39 @@ final class AuditorService(
 
   def judgmentHandler: io.forge.jam.network.PeerStreamHandler =
     (conn: PeerConnection, stream: MessageStream) =>
+      def bad(msg: Array[Byte], err: String): Unit =
+        malformed("CE145", conn.peerKey, s"$err (${msg.length} bytes)")
+        misbehaved(conn.peerKey, Offence.Malformed)
+        stream.reset()
+      def take(js: Seq[Judgment]): Unit =
+        val taken = js.forall(j => inbound.submit(conn, j.encode.length.toLong)(guarded(receiveJudgment(j, conn))))
+        if taken then stream.finish() else stream.reset()
       var received = false
-      stream.onMessage { msg =>
-        if !received then
-          received = true
-          decodeJudgments(msg) match
-            case Left(err) =>
-              logger.debug(s"bad CE145 message of ${msg.length} bytes from ${JamNode.hex(conn.peerKey).take(16)}: $err")
-              misbehaved(conn.peerKey, Offence.Malformed)
-              stream.reset()
-            case Right(js) =>
-              val taken = js.forall(j => inbound.submit(conn, j.encode.length.toLong)(guarded(receiveJudgment(j, conn))))
-              if taken then stream.finish() else stream.reset()
-      }
+      wireFormat match
+        case AuditWireFormat.Current =>
+          stream.onMessage { msg =>
+            if !received then
+              received = true
+              decodeJudgments(msg).fold(bad(msg, _), take)
+          }
+        case AuditWireFormat.Legacy =>
+          var negative: Option[Legacy.JudgmentHead] = None
+          stream.onMessage { msg =>
+            if !received then
+              negative match
+                case None =>
+                  Legacy.decodeJudgmentHead(msg) match
+                    case Left(err) =>
+                      received = true
+                      bad(msg, err)
+                    case Right(h) if h.valid =>
+                      received = true
+                      take(Seq(h.complete(None)))
+                    case Right(h) => negative = Some(h)
+                case Some(h) =>
+                  received = true
+                  Guarantee.decode(msg).fold(bad(msg, "bad guarantee"))(g => take(Seq(h.complete(Some(g)))))
+          }
 
   private val judgmentKeys = new PerState[ChainHead, (Long, IndexedSeq[Array[Byte]], IndexedSeq[Array[Byte]])](head =>
     val view = chain.stateViewOf(head)
@@ -1014,7 +1144,7 @@ final class AuditorService(
           case c: PeerConnection => Some(JamBytes(c.peerKey))
           case _                 => None
         val auditors = signers.iterator.map(JamBytes(_)).toSet
-        val out = new AuditorService.Outgoing(StreamKind.JudgmentPublication, List(encodeJudgments(Seq(j))))
+        val out = new AuditorService.Outgoing(StreamKind.JudgmentPublication, judgmentWire(j))
         val now = clock()
         forwardTargets
           .fold(distribution.peers: Iterable[PeerConnection])(_())
@@ -1135,6 +1265,21 @@ final class AuditorService(
   // helpers
   // =========================================================================
 
+  private val malformedWarned = new ConcurrentHashMap[String, java.lang.Long]()
+
+  private def malformed(kind: String, peer: Array[Byte], err: String): Unit =
+    val who = JamNode.hex(peer).take(16)
+    val key = s"$kind $who"
+    val now = clock()
+    val last = malformedWarned.get(key)
+    if last == null || now - last >= AuditorService.MalformedWarnMillis then
+      if malformedWarned.size > 4096 then malformedWarned.clear()
+      malformedWarned.put(key, now)
+      logger.warn(s"$kind from $who does not decode as the $wireFormat format (--jamnp-audit-format): $err")
+    else logger.debug(s"$kind from $who: $err")
+
+  private val peerBackoff = new AuditorService.PeerBackoff
+
   private def broadcast(out: AuditorService.Outgoing): Unit =
     val now = clock()
     distribution.peers.foreach(send(out, _, now))
@@ -1163,7 +1308,9 @@ final class AuditorService(
         val lagging = best.slot - finalizedSlot > finalityLagSlots
         val targets = conns.flatMap { c =>
           val key = JamBytes(c.peerKey)
-          Option.when(live.exists(_.auditorKeys(key)) || isValidator(c.peerPublicKey))((c, key))
+          Option.when(
+            (live.exists(_.auditorKeys(key)) || isValidator(c.peerPublicKey)) && peerBackoff.allows(key, c.openedAtMillis, now)
+          )((c, key))
         }
         val picked = new java.util.PriorityQueue[AuditorService.Resend](AuditorService.Resend.latestFirst)
         var order = 0L
@@ -1214,6 +1361,28 @@ object AuditorService extends LazyLogging:
   val LagResendMillis: Long = 4_000L
 
   val MaxResendsPerTick: Int = 256
+
+  val ResendStableMillis: Long = 2 * ResendMaxMillis
+
+  val MalformedWarnMillis: Long = 30_000L
+
+  private[node] final class PeerBackoff:
+    private final case class State(connection: Long, strikes: Int, changedAt: Long)
+    private val peers = mutable.HashMap.empty[JamBytes, State]
+
+    def allows(key: JamBytes, connection: Long, now: Long): Boolean =
+      val s = peers.get(key) match
+        case None                                  => State(connection, 0, now)
+        case Some(s) if s.connection == connection => s
+        case Some(s) =>
+          val strikes = if now - s.changedAt >= ResendStableMillis then 1 else s.strikes + 1
+          State(connection, strikes, now)
+      if peers.size > 4096 && !peers.contains(key) then
+        peers.filterInPlace((_, p) => now - p.changedAt < ResendStableMillis)
+      peers.update(key, s)
+      s.strikes == 0 || now - s.changedAt >= backoff(s.strikes)
+
+    def strikes(key: JamBytes): Int = peers.get(key).fold(0)(_.strikes)
 
   private val RecordPrefix = "role:audit:"
   private val AnnouncementRecord: Byte = 0

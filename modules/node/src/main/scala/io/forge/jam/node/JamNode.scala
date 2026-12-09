@@ -56,6 +56,7 @@ final case class NodeConfig(
       * attempt up to [[JamNode.MaxRedialMillis]].
       */
     redialMillis: Long = 1000L,
+    auditWireFormat: AuditWireFormat = AuditWireFormat.Legacy,
     /** Waits and limits a test may shorten. The defaults are the values the node runs with; nothing sets another. */
     timings: NodeTimings = NodeTimings()
 )
@@ -442,7 +443,8 @@ final class JamNode(
       telemetry = telemetry,
       forwardTargets = Some(() =>
         peers.gridNeighbours.fold(distribution.peers)(_.toList.flatMap(k => distribution.connectionsTo(k.toArray)))
-      )
+      ),
+      wireFormat = nodeConfig.auditWireFormat
     )
     a.onDisregard(h =>
       chain.disregard(h) match

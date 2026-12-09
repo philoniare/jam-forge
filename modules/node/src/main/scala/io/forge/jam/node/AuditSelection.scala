@@ -4,6 +4,19 @@ import io.forge.jam.core.Shuffle
 import io.forge.jam.core.codec.JamCodecs
 import io.forge.jam.core.primitives.Hash
 
+enum AuditWireFormat:
+  case Legacy
+
+  case Current
+
+object AuditWireFormat:
+  def parse(name: String): Option[AuditWireFormat] = name match
+    case "legacy"  => Some(Legacy)
+    case "current" => Some(Current)
+    case _         => None
+
+  val Names: List[String] = List("legacy", "current")
+
 /** The deterministic parts of auditing. */
 object AuditSelection:
 
@@ -88,7 +101,14 @@ object AuditSelection:
     case Initial
     case Later(core: Int)
 
-  final case class Announcement(header: Hash, validator: Int, intent: Intent, signature: Array[Byte]):
+  final case class Announcement(
+      header: Hash,
+      validator: Int,
+      intent: Intent,
+      signature: Array[Byte],
+      legacyTranche: Int = -1,
+      legacyReport: Option[Hash] = None
+  ):
     def encode: Array[Byte] =
       val intentBytes = intent match
         case Intent.Initial     => Array[Byte](0)
@@ -163,6 +183,79 @@ object AuditSelection:
 
   val BandersnatchSignatureSize: Int = 96
 
+  object Legacy:
+    val AnnounceContext: Array[Byte] = "jam_announce".getBytes("UTF-8")
+
+    val MaxTranche: Int = 255
+
+    val MaxNoShows: Int = 1023
+
+    final case class Head(header: Hash, tranche: Int, items: Seq[(Int, Hash)], signature: Array[Byte]):
+      def encode: Array[Byte] =
+        header.bytes.toArray ++ Array(tranche.toByte) ++ JamCodecs.encodeCompactInteger(items.size.toLong) ++
+          items.flatMap((core, h) => u16(core) ++ h.bytes.toArray) ++ signature
+
+      def signed: Array[Byte] = announcementMessage(tranche, items, header)
+
+    def announcementMessage(tranche: Int, items: Seq[(Int, Hash)], header: Hash): Array[Byte] =
+      (AnnounceContext :+ tranche.toByte) ++ items.flatMap((core, h) => u16(core) ++ h.bytes.toArray) ++ header.bytes.toArray
+
+    def laterInput(headerVrfOutput: Array[Byte], reportHash: Hash, tranche: Int): Array[Byte] =
+      AuditContext ++ headerVrfOutput ++ reportHash.bytes.toArray :+ tranche.toByte
+
+    def decodeHead(bytes: Array[Byte]): Either[String, Head] =
+      try
+        val r = new Reader(bytes)
+        val header = Hash(r.take(32))
+        val tranche = r.take(1)(0) & 0xff
+        val items = r.items
+        val head = Head(header, tranche, items, r.take(64))
+        if !r.done then Left("trailing bytes")
+        else if items.isEmpty then Left("announces no report")
+        else Right(head)
+      catch case e: Exception => Left(s"bad announcement: ${e.getMessage}")
+
+    def encodeLaterEvidence(signatures: Seq[Array[Byte]]): Array[Byte] =
+      signatures.flatMap(_ ++ JamCodecs.encodeCompactInteger(0L)).toArray
+
+    def decodeLaterEvidence(bytes: Array[Byte], reports: Int): Either[String, Seq[Array[Byte]]] =
+      try
+        val r = new Reader(bytes)
+        val out = (0 until reports).map { _ =>
+          val sig = r.take(BandersnatchSignatureSize)
+          val n = r.compact
+          if n < 0 || n > MaxNoShows then throw new IllegalArgumentException(s"bad no-show count $n")
+          (0 until n.toInt).foreach { _ =>
+            r.u16
+            r.items
+            r.take(64)
+          }
+          sig
+        }
+        if r.done then Right(out) else Left("trailing bytes")
+      catch case e: Exception => Left(s"bad evidence: ${e.getMessage}")
+
+    final case class JudgmentHead(epoch: Long, validator: Int, valid: Boolean, reportHash: Hash, signature: Array[Byte]):
+      def complete(guarantee: Option[Guarantee]): Judgment = Judgment(epoch, validator, guarantee, reportHash, signature)
+
+    def encodeJudgment(j: Judgment): List[Array[Byte]] =
+      val head = u32(j.epoch) ++ u16(j.validator) ++ Array[Byte](if j.valid then 1 else 0) ++ j.reportHash.bytes.toArray ++
+        j.signature
+      head :: j.guarantee.map(_.encode).toList
+
+    def decodeJudgmentHead(bytes: Array[Byte]): Either[String, JudgmentHead] =
+      try
+        val r = new Reader(bytes)
+        val epoch = r.u32
+        val validator = r.u16
+        val valid = r.take(1)(0) match
+          case 1 => true
+          case 0 => false
+          case d => throw new IllegalArgumentException(s"bad validity $d")
+        val head = JudgmentHead(epoch, validator, valid, Hash(r.take(32)), r.take(64))
+        if r.done then Right(head) else Left("trailing bytes")
+      catch case e: Exception => Left(s"bad judgment: ${e.getMessage}")
+
   private def u16(v: Int): Array[Byte] = Array((v & 0xff).toByte, ((v >> 8) & 0xff).toByte)
   private def u32(v: Long): Array[Byte] = Array.tabulate(4)(i => ((v >> (8 * i)) & 0xff).toByte)
 
@@ -184,6 +277,10 @@ object AuditSelection:
       off += c
       v
     def done: Boolean = off == bytes.length
+    def items: Seq[(Int, Hash)] =
+      val n = compact
+      if n < 0 || n > 1024 then throw new IllegalArgumentException(s"bad report count $n")
+      (0 until n.toInt).map(_ => (u16, Hash(take(32))))
     def guarantee: Guarantee =
       val slot = u32
       val n = compact

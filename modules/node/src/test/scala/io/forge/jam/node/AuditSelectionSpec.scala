@@ -131,3 +131,48 @@ class AuditSelectionSpec extends AnyFunSuite with Matchers:
     availableAt(List(5L, 9L, 12L), 12) shouldBe true
     availableAt(List(5L, 9L, 12L), 6) shouldBe true
   }
+
+  test("legacy CE 144: head and evidence round-trip; malformed ones are refused") {
+    val header = Hash(Array.fill[Byte](32)(7))
+    val items = Seq(1 -> Hash(Array.fill[Byte](32)(1)), 3 -> Hash(Array.fill[Byte](32)(3)))
+    val head = Legacy.Head(header, 2, items, Array.fill[Byte](64)(9))
+    val bytes = head.encode
+    bytes.length shouldBe 32 + 1 + 1 + 2 * 34 + 64
+    val Right(back) = Legacy.decodeHead(bytes): @unchecked
+    (back.header, back.tranche, back.items, back.signature.toSeq) shouldBe (header, 2, items, head.signature.toSeq)
+    back.signed.toSeq shouldBe ("jam_announce".getBytes.toSeq ++ Seq[Byte](2, 1, 0) ++ items(0)._2.bytes.toSeq ++
+      Seq[Byte](3, 0) ++ items(1)._2.bytes.toSeq ++ header.bytes.toSeq)
+    Legacy.decodeHead(bytes.dropRight(1)).isLeft shouldBe true
+    Legacy.decodeHead(bytes :+ 0.toByte).isLeft shouldBe true
+    Legacy.decodeHead(Legacy.Head(header, 0, Nil, head.signature).encode).isLeft shouldBe true
+
+    val sigs = Seq(Array.fill[Byte](96)(1), Array.fill[Byte](96)(2))
+    val evidence = Legacy.encodeLaterEvidence(sigs)
+    evidence.length shouldBe 2 * 97
+    Legacy.decodeLaterEvidence(evidence, 2).map(_.map(_.toSeq)) shouldBe Right(sigs.map(_.toSeq))
+    Legacy.decodeLaterEvidence(evidence, 1).isLeft shouldBe true
+    Legacy.decodeLaterEvidence(evidence, 3).isLeft shouldBe true
+    val noShow = Array[Byte](5, 0, 1, 1, 0) ++ items(0)._2.bytes.toArray ++ new Array[Byte](64)
+    val withNoShow = sigs(0) ++ Array[Byte](1) ++ noShow
+    Legacy.decodeLaterEvidence(withNoShow, 1).map(_.map(_.toSeq)) shouldBe Right(Seq(sigs(0).toSeq))
+    Legacy.decodeLaterEvidence(withNoShow.dropRight(1), 1).isLeft shouldBe true
+  }
+
+  test("legacy CE 145: a positive judgment is one message, as in the current format; a negative one has its guarantee after") {
+    val hash = Hash(Array.fill[Byte](32)(4))
+    val sig = Array.fill[Byte](64)(8)
+    val guarantee = Guarantee(9L, Seq(1 -> Array.fill[Byte](64)(1), 2 -> Array.fill[Byte](64)(2)))
+    val positive = Judgment.positive(3L, 5, hash, sig)
+    Legacy.encodeJudgment(positive).map(_.toSeq) shouldBe List(encodeJudgments(Seq(positive)).toSeq)
+    val negative = Judgment(3L, 5, Some(guarantee), hash, sig)
+    val List(first, second) = Legacy.encodeJudgment(negative): @unchecked
+    first.length shouldBe 4 + 2 + 1 + 32 + 64
+    first(6) shouldBe 0
+    second.toSeq shouldBe guarantee.encode.toSeq
+    val Right(h) = Legacy.decodeJudgmentHead(first): @unchecked
+    (h.epoch, h.validator, h.valid, h.reportHash, h.signature.toSeq) shouldBe (3L, 5, false, hash, sig.toSeq)
+    h.complete(Guarantee.decode(second)).encode.toSeq shouldBe negative.encode.toSeq
+    Legacy.decodeJudgmentHead(first.updated(6, 2.toByte)).isLeft shouldBe true
+    Legacy.decodeJudgmentHead(first :+ 0.toByte).isLeft shouldBe true
+  }
+
