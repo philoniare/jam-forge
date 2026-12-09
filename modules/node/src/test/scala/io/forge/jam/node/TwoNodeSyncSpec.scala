@@ -53,7 +53,7 @@ class TwoNodeSyncSpec extends AnyFunSuite with Matchers with NodeFixture:
 
     val spec = ChainSpec(
       id = "trace-devnet",
-      config = ChainConfig.TINY,
+      config = ChainConfig.FUZZ,
       genesisHeaderBytes = None,
       // Checkpoint genesis: the trace block's parent hash.
       explicitGenesisHash = Some(step.block.header.parent),
@@ -104,7 +104,7 @@ class TwoNodeSyncSpec extends AnyFunSuite with Matchers with NodeFixture:
 
     val spec = ChainSpec(
       id = "trace-devnet-final",
-      config = ChainConfig.TINY,
+      config = ChainConfig.FUZZ,
       genesisHeaderBytes = None,
       explicitGenesisHash = Some(step.block.header.parent),
       genesisState = step.preState.keyvals,

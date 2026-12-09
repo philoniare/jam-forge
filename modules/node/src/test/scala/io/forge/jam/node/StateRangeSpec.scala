@@ -56,7 +56,7 @@ class StateRangeSpec extends AnyFunSuite with Matchers with NodeFixture:
 
     val spec = ChainSpec(
       id = "state-range-devnet",
-      config = ChainConfig.TINY,
+      config = ChainConfig.FUZZ,
       genesisHeaderBytes = None,
       explicitGenesisHash = Some(step.block.header.parent),
       genesisState = step.preState.keyvals,
