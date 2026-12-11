@@ -31,7 +31,7 @@ import scala.util.Using
   */
 object ImportBench:
 
-  private val DefaultTraces = "jam-conformance/fuzz-reports/0.8.0/traces"
+  private val DefaultTraces = s"jam-conformance/reports/${io.forge.jam.core.GpVersion.Name}/traces"
 
   /** One trace, reduced to what a replay needs: the seed state and, per block, the framed message and both roots. */
   private final case class Step(name: String, frame: Array[Byte], preRoot: Hash, postRoot: Hash)
@@ -72,7 +72,7 @@ object ImportBench:
     opts.keys.find(!known(_)).foreach(k => fail(s"unknown option --$k (known: ${known.toSeq.sorted.mkString(", ")})"))
     quietLogging()
 
-    val config = ChainConfig.fromName(opts.getOrElse("spec", "tiny")).fold(fail, identity)
+    val config = ChainConfig.fromName(opts.getOrElse("spec", if opts.contains("traces") then "tiny" else "fuzz")).fold(fail, identity)
     val baseDir = Paths.get(sys.props.getOrElse("jam.base.dir", System.getProperty("user.dir")))
     val roots = opts.getOrElse("traces", DefaultTraces).split(",").toVector.map(p => baseDir.resolve(p.trim))
     val traces = roots.flatMap(loadTraces(_, config))

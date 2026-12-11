@@ -20,10 +20,10 @@ jamtestvectors/
 !jamtestvectors/traces/preimages/*.bin
 !jamtestvectors/traces/preimages_light/*.bin
 graypaper/
-# Keep jam-conformance/fuzz-reports for CRaC warmup traces
+# Keep jam-conformance/reports for CRaC warmup traces
 jam-conformance/crypto/
-jam-conformance/fuzz-perf/
-jam-conformance/fuzz-proto/
+jam-conformance/benchmarks/
+jam-conformance/protocol/
 jam-conformance/pvm-traces/
 jam-conformance/scripts/
 jam-conformance/test-vectors/

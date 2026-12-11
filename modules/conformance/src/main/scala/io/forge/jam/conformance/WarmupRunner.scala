@@ -204,7 +204,7 @@ object WarmupRunner extends Resource:
     env("JAM_TRACES_DIR")
       .map(Paths.get(_))
       .getOrElse(
-        Paths.get(baseDir, "jam-conformance", "fuzz-reports", GpVersion.Name, "traces")
+        Paths.get(baseDir, "jam-conformance", "reports", GpVersion.Name, "traces")
       )
 
   override def beforeCheckpoint(context: Context[? <: Resource]): Unit =

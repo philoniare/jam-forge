@@ -107,4 +107,4 @@ object Phase0Benchmark:
     for (name, s) <- results do
       println(f"$name%-14s ${s.steps}%6d ${s.mean}%9.2f ${s.p50}%9.2f ${s.p90}%9.2f ${s.p99}%9.2f ${s.max}%9.2f ${s.errors}%5d")
     println("=" * 84)
-    println("compare: jam-conformance/fuzz-perf/0.7.2 (W3F hardware, includes warmup+harness)")
+    println("compare: jam-conformance/benchmarks/0.7.2 (W3F hardware, includes warmup+harness)")

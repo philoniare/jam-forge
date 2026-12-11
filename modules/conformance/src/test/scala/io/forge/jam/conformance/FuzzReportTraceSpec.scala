@@ -11,7 +11,7 @@ import java.nio.file.{Files, Paths}
 /**
  * Conformance tests for JAM fuzz report traces.
  *
- * These tests load JSON trace files from jam-conformance/fuzz-reports/<GP version>/traces/
+ * These tests load JSON trace files from jam-conformance/reports/<GP version>/traces/
  * and verify that our implementation produces the expected post-state after importing each block.
  *
  * Each trace file contains:
@@ -31,7 +31,7 @@ class FuzzReportTraceSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
 
   // Base directory for test vectors
   private val baseDir = sys.props.getOrElse("jam.base.dir", System.getProperty("user.dir"))
-  private val versionDir = Paths.get(baseDir, "jam-conformance", "fuzz-reports", GpVersion.Name)
+  private val versionDir = Paths.get(baseDir, "jam-conformance", "reports", GpVersion.Name)
   private val tracesDir = versionDir.resolve("traces")
   // FULL-config traces
   private val fullTracesDir = versionDir.resolve("full-traces")
@@ -206,10 +206,10 @@ class FuzzReportTraceSpec extends AnyFunSpec with Matchers with BeforeAndAfterAl
     describe("FULL config traces validation"):
 
       it("should pass all FULL-config (1023-validator) fuzz report traces"):
-        // jam-conformance has published no FULL-config corpus (no fuzz-reports/<version>/full-traces), so its
+        // jam-conformance has published no FULL-config corpus (no reports/<version>/full-traces), so its
         // absence from a present corpus for this GP version is not a missing corpus. The submodule not being
         // checked out, or a full-traces directory without traces, still is.
-        requireCorpusPath(fullTracesDir.getParent, s"fuzz-reports/${GpVersion.Name} directory")
+        requireCorpusPath(fullTracesDir.getParent, s"reports/${GpVersion.Name} directory")
         if !Files.exists(fullTracesDir) then
           cancel(
             s"no FULL corpus published for ${GpVersion.Name}: jam-conformance has no ${fullTracesDir.getFileName} directory " +

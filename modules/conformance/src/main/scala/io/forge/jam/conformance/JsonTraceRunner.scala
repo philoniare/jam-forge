@@ -63,7 +63,7 @@ class JsonTraceRunner(
   /**
    * Run all traces in a directory containing trace subdirectories.
    *
-   * @param tracesBaseDir Base directory (e.g., fuzz-reports/0.7.1/traces/)
+   * @param tracesBaseDir Base directory (e.g., reports/0.8.1/traces/)
    * @param maxTraces Maximum number of trace directories to process (0 = all)
    * @param maxFilesPerTrace Maximum files per trace directory (0 = all)
    * @return List of test results

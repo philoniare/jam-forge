@@ -20,7 +20,7 @@ import org.scalatest.matchers.should.Matchers
 class SyncRequestSizingSpec extends AnyFunSuite with Matchers with NodeFixture:
 
   private given io.circe.Decoder[TraceStep] = TraceStep.decoder(using summon[io.circe.Decoder[Block]])
-  private val tracesDir = baseDir.resolve("jam-conformance/fuzz-reports/0.8.0/traces")
+  private val tracesDir = baseDir.resolve(s"jam-conformance/reports/${io.forge.jam.core.GpVersion.Name}/traces")
 
   private def anyStep(): Option[TraceStep] =
     if !Files.isDirectory(tracesDir) then None
@@ -83,7 +83,7 @@ class SyncRequestSizingSpec extends AnyFunSuite with Matchers with NodeFixture:
     val step = anyStep().getOrElse(cancel("no fuzz trace available (jam-conformance corpus not present)"))
     val spec = ChainSpec(
       id = "sync-sizing",
-      config = ChainConfig.TINY,
+      config = ChainConfig.FUZZ,
       genesisHeaderBytes = None,
       explicitGenesisHash = Some(step.block.header.parent),
       genesisState = step.preState.keyvals,

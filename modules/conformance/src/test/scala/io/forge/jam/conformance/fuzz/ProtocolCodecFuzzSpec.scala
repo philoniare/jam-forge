@@ -31,7 +31,7 @@ class ProtocolCodecFuzzSpec extends AnyFunSuite with Matchers:
   private def decodeMsg(bytes: Array[Byte]): (Array[Byte], Int) = decodeMsgIn(examplesConfig)(bytes)
 
   private lazy val examplesRoot: Option[Path] =
-    val root = Paths.get(baseDir, "jam-conformance", "fuzz-proto", "examples")
+    val root = Paths.get(baseDir, "jam-conformance", "protocol", "examples")
     Option.when(Files.isDirectory(root))(Using.resource(Files.list(root))(_.iterator().asScala.toList))
       .flatMap(_.filter(Files.isDirectory(_)).sortBy(_.getFileName.toString).lastOption)
 
@@ -45,7 +45,7 @@ class ProtocolCodecFuzzSpec extends AnyFunSuite with Matchers:
       }
     }.sortBy(_.toString)
 
-  private def requireExamples(): Unit = assume(examples.nonEmpty, "jam-conformance/fuzz-proto/examples not found")
+  private def requireExamples(): Unit = assume(examples.nonEmpty, "jam-conformance/protocol/examples not found")
 
   private lazy val decodable: List[Path] = examples.filter { p =>
     try { decodeMsg(Files.readAllBytes(p)); true }

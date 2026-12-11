@@ -151,7 +151,7 @@ first pass; fuzz-perf, a fresh process importing each block once, is not affecte
 
 ## The published measurement (fuzz-perf)
 
-`jam-conformance/fuzz-perf` is what implementations are compared on: a fresh target process, the first 100 blocks
+`jam-conformance/benchmarks` is what implementations are compared on: a fresh target process, the first 100 blocks
 of each of `fallback`, `safrole`, `storage` and `storage_light` sent over the fuzz socket, and the time from each
 ImportBlock to its reply. `scripts/fuzz-perf-local.sh jam-forge` reproduces it with the image's JVM flags and warmup
 corpus and prints mean / p50 / p99 / max per trace. Because the process is fresh, startup warmup counts: check the
@@ -200,10 +200,10 @@ sbt -Djam.bench.jvmOpts="-XX:+UseZGC -Xms4g -Xmx4g" benchImport
 ```
 
 Options (`--key=value`): `--traces=dir[,dir]` (a trace directory or a directory of them, relative to the repo root;
-`genesis.bin` is used when present, else the first step's pre-state), `--spec=tiny|full|fuzz`, `--warmup=2` untimed
-passes, `--reps=5` timed passes, `--per-trace`. Soak: `--imports=20000`, `--sample-every=1000`, `--mutate` (also
-import a bad-seal sibling and re-import the previous block, as a fuzzer does; unchecked), `--max-growth-mb=2`,
-`--csv=file`.
+`genesis.bin` is used when present, else the first step's pre-state), `--spec=tiny|full|fuzz` (default `fuzz` for the
+default corpus `jam-conformance/reports/<GP version>/traces`, else `tiny`), `--warmup=2` untimed passes, `--reps=5`
+timed passes, `--per-trace`. Soak: `--imports=20000`, `--sample-every=1000`, `--mutate` (also import a bad-seal
+sibling and re-import the previous block, as a fuzzer does; unchecked), `--max-growth-mb=2`, `--csv=file`.
 
 `--stages` adds a per-stage breakdown over the timed passes: one `RESULT stage <name> calls= total_ms= mean_us=
 share=` line per pipeline stage (`safrole`, `reports`, `accumulation`, ...), the commit stages (`commit-encode`,
