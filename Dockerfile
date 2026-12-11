@@ -95,15 +95,14 @@ ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "-Djam.pvm.recompiler.
 
 # M2 conformance image, built only on request: docker build --target m2 -t jam-forge-m2 .
 # The node image behind an entrypoint that reads paritytech/jam-m2-conformance's JAM_M2_* environment; see
-# docker/m2-entrypoint.sh. The harness hands the node host paths, so mount its session directory at the same path and
-# run as a user that can write to it:
-#   JAM_M2_IMAGE="--rm -i -e JAM_M2_WATCH_STDIN=1 --user $(id -u):$(id -g) -v $PWD/sessions:$PWD/sessions <image>"
+# docker/m2-entrypoint.sh. The harness's docker preset runs it as it is (JAM_M2_IMAGE=<image>): it mounts the session
+# directory at its host path and passes no --user, so the image starts as root and the entrypoint runs the node as the
+# owner of that directory (as uid 10001 without JAM_M2=1).
 FROM node AS m2
 
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends jq && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends jq util-linux && rm -rf /var/lib/apt/lists/*
 COPY --chmod=755 docker/m2-entrypoint.sh /app/m2-entrypoint.sh
-USER 10001:10001
 ENTRYPOINT ["/app/m2-entrypoint.sh"]
 
 # Stage 3: Runtime image (default target: the conformance fuzz target)

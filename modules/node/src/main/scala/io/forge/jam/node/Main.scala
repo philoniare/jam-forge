@@ -133,7 +133,9 @@ object Main extends LazyLogging:
       devValidatorRefusal(i, genesisKeys).foreach(fail)
       devValidatorWarning(i, genesisKeys).foreach(w => System.err.println(s"warning: $w"))
     }
-    val peerSeed = opts.get("peer-id").filter(_ => devIndex.isEmpty).map { name =>
+    // With --ed25519-key the validator's peer ID is that key's, so --peer-id is a check on it rather than the name of a
+    // seed to load.
+    val peerSeed = opts.get("peer-id").filter(_ => devIndex.isEmpty && !opts.contains("ed25519-key")).map { name =>
       val key = NodeIdentity.fromAltName(name).get
       seeds.find(s => java.util.Arrays.equals(s.keys.ed25519Public, key)).getOrElse(fail(s"Error: Don't have secret key for peer ID $name"))
     }
@@ -160,8 +162,8 @@ object Main extends LazyLogging:
       opts.get("bandersnatch-key").filter(_ => baseKeys.isDefined).map(k => ValidatorKeySet.Secret(readKey("bandersnatch-key", k), "--bandersnatch-key"))
     val identityKeys =
       baseKeys.map(keys => opts.get("ed25519-key").fold(keys)(k => ValidatorKeySet.withEd25519Seed(keys, readKey("ed25519-key", k))))
-    for keys <- identityKeys; seed <- peerSeed if !java.util.Arrays.equals(keys.ed25519Public, seed.keys.ed25519Public) do
-      fail("--ed25519-key gives the validator another network identity than --peer-id names: give one of them")
+    for keys <- identityKeys; name <- opts.get("peer-id") if devIndex.isEmpty do
+      peerIdRefusal(name, keys.ed25519Public).foreach(fail)
     if validator && identityKeys.isEmpty then
       logger.warn(s"validator mode, but no validator key: no seed in $keysDir and none named; running without duties")
 
@@ -278,6 +280,11 @@ object Main extends LazyLogging:
             id.toLongOption.filter(_ >= 0) match
               case Some(n) => Right((hash, Some(n)))
               case None => Left(s"--sync-from: the GRANDPA set id after ':' must be a non-negative integer, got '$id'")
+
+  /** Why --peer-id cannot name a validator whose Ed25519 key is `ed25519Public`, if it cannot. */
+  private[node] def peerIdRefusal(peerId: String, ed25519Public: Array[Byte]): Option[String] =
+    val own = NodeIdentity.altName(ed25519Public)
+    Option.when(peerId != own)(s"--peer-id $peerId is not this validator's peer ID: its Ed25519 key gives $own")
 
   private[node] def newTempDataDir(): Path = Files.createTempDirectory("jam-node-")
 
@@ -602,7 +609,8 @@ object Main extends LazyLogging:
       |      --mode <MODE>                  ordinary or validator; validator when --peer-id, --dev-validator or a
       |                                     validator key is given. Proxy mode is not implemented
       |      --peer-id <PEER_ID>            Peer ID of this node: the seed whose key it is. Without it an ordinary
-      |                                     node takes a new peer ID each start
+      |                                     node takes a new peer ID each start. With --ed25519-key, checked
+      |                                     against that key instead
       |      --external-ip <EXTERNAL_IP>    IP address other nodes reach this node at
       |      --listen-ip <LISTEN_IP>        IP address to listen on [default: ::, or 0.0.0.0 on a
       |                                     host without IPv6]

@@ -212,3 +212,12 @@ class CommandLineSpec extends AnyFunSuite with Matchers:
     base(config = true, Map("XDG_CONFIG_HOME" -> "/data")) shouldBe Paths.get("/data/jam-forge")
     base(config = true, Map("XDG_CONFIG_HOME" -> "")) shouldBe Paths.get("/home/u/.config/jam-forge")
   }
+
+  test("--peer-id with --ed25519-key is checked against the key's peer ID") {
+    val key = io.forge.jam.network.NodeIdentity.fromAltName("escwcf65sw3wjyfdjy6xsngu6bg5qzdnincbu4ddzbdwara66tmib").get
+    Main.peerIdRefusal("escwcf65sw3wjyfdjy6xsngu6bg5qzdnincbu4ddzbdwara66tmib", key) shouldBe None
+    val other = key.clone()
+    other(0) = (other(0) ^ 1).toByte
+    Main.peerIdRefusal("escwcf65sw3wjyfdjy6xsngu6bg5qzdnincbu4ddzbdwara66tmib", other).getOrElse(fail("accepted")) should
+      include("is not this validator's peer ID")
+  }

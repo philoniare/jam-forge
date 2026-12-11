@@ -1,7 +1,7 @@
 #!/bin/bash
 # Entrypoint of the jam-forge M2 conformance image (Dockerfile target `m2`).
 #
-# With JAM_M2=1 it maps the paritytech/jam-m2-conformance environment contract (M2-status.md §5.3) onto jam-node's
+# With JAM_M2=1 it maps the launch contract of paritytech/jam-m2-conformance (IMPLEMENTORS.md §1) onto jam-node's
 # command line and runs the node as a validator:
 #
 #   JAM_M2_SPEC                 spec-m2.json: named `parameters`, genesis_header, genesis_state, bootnodes
@@ -9,17 +9,45 @@
 #   JAM_M2_BANDERSNATCH_SECRET  hex, 32 bytes (a Bandersnatch secret, its seed, or the validator's JIP-5 seed)
 #   JAM_M2_LISTEN               [::]:<port>
 #   JAM_M2_PUBLIC_ADDR          <ipv6>:<port>, as carried in the genesis validator metadata
-#   JAM_M2_DATA_PATH            writable state directory
+#   JAM_M2_DATA_PATH            the session directory; the node keeps its state in jam-forge/ under it
 #   JAM_M2_LOG_LEVEL            error|warn|info|debug|trace
+#   JAM_M2_PEER_ID              optional: "e" + base32 of the Ed25519 public key; the node refuses to start if its
+#                               key gives another
 #
-# Without JAM_M2=1 the arguments go to jam-node unchanged, as in the `node` image.
+# The harness runs the image as
+#   docker run --rm --name <name> --network host -v <session>:<session> -e JAM_M2=1 -e JAM_M2_... <image>
+# with no --user, so the image starts as root and this script drops to the owner of the session directory before it
+# does anything else: the node's state and the harness's files then belong to the same host user. With --user, it
+# runs as that user. Everything the node logs goes to stderr, which the harness keeps as the node's log.
+#
+# Without JAM_M2=1 the arguments go to jam-node unchanged, as in the `node` image, run as uid 10001.
 #
 # Arguments given after the image name are appended to jam-node's `run` command line in M2 mode.
 #
-# The harness spawns `docker run` without a shell and kills only the docker client at teardown, which leaves the
-# container running and holding its port. Run with `-i -e JAM_M2_WATCH_STDIN=1` and the node is stopped when the
-# client's stdin closes, which is what killing the client does.
+# The harness stops the container by name (docker rm -f). A launcher that can only kill its `docker run` client can
+# run with `-i -e JAM_M2_WATCH_STDIN=1` instead: the node is then stopped when the client's stdin closes.
 set -euo pipefail
+
+NODE_USER=10001:10001
+
+die() {
+    echo "m2-entrypoint: $*" >&2
+    exit 1
+}
+
+if [ "$(id -u)" = 0 ]; then
+    run_as="$NODE_USER"
+    if [ "${JAM_M2:-}" = "1" ]; then
+        # The session directory exists before the node starts: it holds the spec and the harness's own files.
+        session="${JAM_M2_DATA_PATH:-}"
+        [ -d "$session" ] || session=$(dirname "${JAM_M2_SPEC:-/}")
+        [ -d "$session" ] || die "JAM_M2_DATA_PATH: ${JAM_M2_DATA_PATH:-<unset>}: no such directory (is it mounted into the container?)"
+        run_as=$(stat -c %u:%g "$session")
+    fi
+    if [ "${run_as%%:*}" != 0 ]; then
+        exec setpriv --reuid "${run_as%%:*}" --regid "${run_as##*:}" --clear-groups -- "$0" "$@"
+    fi
+fi
 
 JAVA=(java --enable-native-access=ALL-UNNAMED -Djam.pvm.recompiler.lib=/app/lib/libpvm_recompiler.so)
 if [ -n "${JAVA_OPTS:-}" ]; then
@@ -32,10 +60,8 @@ if [ "${JAM_M2:-}" != "1" ]; then
     exec "${JAVA[@]}" "$@"
 fi
 
-die() {
-    echo "m2-entrypoint: $*" >&2
-    exit 1
-}
+# The contract asks for the log on stderr; jam-node logs to stdout.
+exec 1>&2
 
 for var in JAM_M2_SPEC JAM_M2_ED25519_SECRET JAM_M2_BANDERSNATCH_SECRET JAM_M2_LISTEN JAM_M2_PUBLIC_ADDR JAM_M2_DATA_PATH; do
     [ -n "${!var:-}" ] || die "$var is not set"
@@ -71,6 +97,8 @@ state="$JAM_M2_DATA_PATH/jam-forge"
 keys="$state/keys"
 mkdir -p "$keys" || die "JAM_M2_DATA_PATH: cannot create $state (is it writable by uid $(id -u)?)"
 chmod 700 "$state" "$keys"
+# Keep jam-node's own config and data directories in the session too, not in the image's /data.
+export XDG_CONFIG_HOME="$state" XDG_DATA_HOME="$state"
 
 # jam-node takes the keys from files, which keeps them out of the process list. The seed file only gives `run` a
 # validator to start from: --ed25519-key replaces its Ed25519 key, and --bandersnatch-key is matched against the
@@ -80,15 +108,23 @@ echo "$ed25519_hex" >"$keys/ed25519.hex"
 echo "$bandersnatch_hex" >"$keys/bandersnatch.hex"
 printf '%b' "$(sed 's/../\\x&/g' <<<"$bandersnatch_hex")" >"$keys/validator.seed"
 
-# spec-m2.json names its protocol parameters rather than encoding them; jam-node picks a config by name.
+# spec-m2.json names its protocol parameters; jam-node picks a config by name. Every parameter the spec names must be
+# the named config's, so a run is refused rather than graded under parameters the node does not use.
+# `tickets_per_validator` is ceil(2 * epoch_length / validators), as jam-node derives it.
 spec="$state/spec.json"
 jq -e '
+    def configs: {
+        tiny: {validators: 6, cores: 2, epoch_length: 12, ticket_submission_end: 10, tickets_per_validator: 4,
+               rotation_period: 4, max_lookup_anchor_age: 24, min_turnaround_period: 32, slot_period_sec: 6},
+        full: {validators: 1023, cores: 341, epoch_length: 600, ticket_submission_end: 500, tickets_per_validator: 2,
+               rotation_period: 10, max_lookup_anchor_age: 14400, min_turnaround_period: 19200, slot_period_sec: 6}
+    };
     if has("config") or has("protocol_parameters") then .
     else
         (.parameters // error("no parameters, config or protocol_parameters")) as $p
-        | if $p.validators == 6 and $p.cores == 2 and $p.epoch_length == 12 then . + {config: "tiny"}
-          elif $p.validators == 1023 and $p.cores == 341 and $p.epoch_length == 600 then . + {config: "full"}
-          else error("no jam-forge config has \($p.validators) validators, \($p.cores) cores and epoch length \($p.epoch_length)")
+        | ([configs | to_entries[] | select(.value as $c | $p | to_entries | all(.value == $c[.key]))] | first) as $match
+        | if $match then . + {config: $match.key}
+          else error("no jam-forge config has these parameters: \($p | tojson)")
           end
     end' "$JAM_M2_SPEC" >"$spec.tmp" || die "JAM_M2_SPEC: cannot read $JAM_M2_SPEC as a chain spec"
 mv "$spec.tmp" "$spec"
@@ -106,8 +142,13 @@ ARGS=(
     --key-seed-file "$keys/validator.seed"
     --ed25519-key "$keys/ed25519.hex"
     --bandersnatch-key "$keys/bandersnatch.hex"
-    "$@"
 )
+if [ -n "${JAM_M2_PEER_ID:-}" ]; then
+    ARGS+=(--peer-id "$JAM_M2_PEER_ID")
+fi
+ARGS+=("$@")
+
+echo "m2-entrypoint: uid $(id -u), jam-node ${ARGS[*]}" >&2
 
 if [ "${JAM_M2_WATCH_STDIN:-}" != "1" ]; then
     exec "${JAVA[@]}" "${ARGS[@]}"
