@@ -39,7 +39,12 @@ COPY project/build.properties project/
 COPY project/plugins.sbt project/
 COPY project/*.scala project/
 
-RUN sbt update
+# Maven Central rate-limits busy CI runners (HTTP 429), so retry with a backoff before failing the build.
+RUN for attempt in 1 2 3 4; do \
+        sbt update && exit 0; \
+        [ "$attempt" -lt 4 ] && echo "sbt update failed (attempt $attempt), retrying in $((attempt * 30))s" && sleep $((attempt * 30)); \
+    done; \
+    exit 1
 
 COPY modules/core ./modules/core
 COPY modules/crypto ./modules/crypto
