@@ -4,6 +4,8 @@ import io.forge.jam.core.{ChainConfig, JamBytes, Hashing}
 import io.forge.jam.core.codec.CodecDecodingException
 import io.forge.jam.protocol.importing.BlockImporter
 import io.forge.jam.protocol.state.{RawState, StateMerklization}
+import io.forge.jam.core.types.workpackage.WorkReport
+import io.forge.jam.protocol.refine.{ComputeReport, RawStateHistoricalLookup, WorkPackageBundle}
 
 import java.io.EOFException
 import java.nio.{ByteBuffer, ByteOrder}
@@ -37,7 +39,8 @@ object ReadResult:
 class ProtocolHandler(
     stateStore: StateStore,
     logger: FileLogger,
-    config: ChainConfig
+    config: ChainConfig,
+    targetFeatures: Int = Features.ALL_M1
 ):
   // BlockImporter will be created by Initialize, once the handshake has fixed the negotiated features.
   private var blockImporter: BlockImporter = uninitialized
@@ -47,6 +50,7 @@ class ProtocolHandler(
   private var skipAncestryValidation: Boolean = true
 
   private var initialized: Boolean = false
+  private lazy val computeReport = new ComputeReport(config)
 
   private val lengthBuf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
 
@@ -142,6 +146,7 @@ class ProtocolHandler(
     case _: ProtocolMessage.PeerInfoMsg  => "PeerInfo"
     case _: ProtocolMessage.StateRootMsg => "StateRoot"
     case _: ProtocolMessage.StateMsg     => "State"
+    case _: ProtocolMessage.WorkReportMsg => "WorkReport"
     case _: ProtocolMessage.ErrorMsg     => "Error"
     case other                           => other.getClass.getSimpleName
 
@@ -166,6 +171,10 @@ class ProtocolHandler(
         logger.logReceived("GetState", size, s"hash=${getState.headerHash.toHex.take(16)}...")
         handleGetState(getState)
 
+      case ProtocolMessage.RefineBundleMsg(request) if (sessionFeatures & Features.REFINE) != 0 =>
+        logger.logReceived("RefineBundle", size, s"core=${request.coreIndex}, v=${request.erasureShards}")
+        handleRefineBundle(request)
+
       case other =>
         logger.logWarning(s"Unexpected message type: ${other.getClass.getSimpleName}")
         throw new IllegalArgumentException(s"Unexpected message: $other")
@@ -176,9 +185,6 @@ class ProtocolHandler(
     * all features it supports (ALL_M1).
     */
   private def handlePeerInfo(info: PeerInfo): ProtocolMessage =
-    // We support all M1 features
-    val targetFeatures = Features.ALL_M1
-
     // Session features are the intersection of fuzzer and target features
     sessionFeatures = info.fuzzFeatures.signed & targetFeatures
 
@@ -242,6 +248,16 @@ class ProtocolHandler(
         logger.logInfo(s"ImportBlock: failed - $errorMsg")
         ProtocolMessage.ErrorMsg(Error(errorMsg))
 
+  private def handleRefineBundle(request: RefineBundle): ProtocolMessage =
+    val state = stateStore.latest.getOrElse(throw new IllegalStateException("RefineBundle before Initialize"))
+    ProtocolHandler.refine(computeReport, state, request) match
+      case Right(report) =>
+        logger.logInfo(s"RefineBundle: report for ${report.packageSpec.hash.toHex.take(16)}...")
+        ProtocolMessage.WorkReportMsg(report)
+      case Left(reason) =>
+        logger.logInfo(s"RefineBundle: no report - $reason")
+        ProtocolMessage.ErrorMsg(Error(reason))
+
   /** Handle GetState message.
     */
   private def handleGetState(getState: GetState): ProtocolMessage =
@@ -256,5 +272,33 @@ class ProtocolHandler(
         throw new IllegalStateException(s"State not found: ${getState.headerHash.toHex}")
 
 object ProtocolHandler:
+
+  def refine(computeReport: ComputeReport, state: RawState, request: RefineBundle): Either[String, WorkReport] =
+    val lookup = request.segmentRootLookup.map(l => l.workPackageHash -> l.segmentTreeRoot).toMap
+    val parts = request.bundle
+    for
+      _ <- Either.cond(lookup.size == request.segmentRootLookup.size, (), "duplicate key in segment-root lookup")
+      bundle <- WorkPackageBundle.fromParts(
+        parts.workPackage,
+        parts.extrinsics.map(_.toArray).toIndexedSeq,
+        parts.importSegments.map(_.toArray).toIndexedSeq,
+        parts.justifications.map(_.map(_.toArrayUnsafe)).toIndexedSeq
+      )
+      _ <- bundle.verify(lookup)
+      computed <- computeReport
+        .compute(
+          workPackage = bundle.workPackage,
+          coreIndex = request.coreIndex,
+          segmentRootLookup = lookup,
+          importSegments = bundle.importSegments,
+          extrinsicData = bundle.extrinsicData,
+          justifications = bundle.justifications,
+          accounts = RawStateHistoricalLookup.of(state.keyvals),
+          erasureShards = request.erasureShards
+        )
+        .left
+        .map(_.toString)
+    yield computed.report
+
   /** Largest frame the server will allocate for (100 MB). */
   val MaxFrameBytes: Int = 100_000_000

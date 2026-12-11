@@ -5,6 +5,7 @@ import io.forge.jam.core.codec.JamCodecs
 import io.forge.jam.core.primitives.{Hash, Timeslot}
 import io.forge.jam.core.types.block.Block
 import io.forge.jam.core.types.header.Header
+import io.forge.jam.core.types.workpackage.{SegmentRootLookup, WorkPackage, WorkReport}
 import io.forge.jam.protocol.state.KeyValue
 import io.forge.jam.conformance.ConformanceCodecs.{encode, decodeAs}
 import spire.math.{UByte, UInt}
@@ -22,6 +23,11 @@ object Features:
 
   /** All supported features for M1 conformance */
   val ALL_M1: Int = ANCESTRY | FORKS
+
+  val REFINE: Int = 0x04
+
+  def advertised(env: String => Option[String] = sys.env.get): Int =
+    if env("JAM_FUZZ_REFINE").exists(_.nonEmpty) then ALL_M1 | REFINE else ALL_M1
 
 /**
  * Protocol version information.
@@ -185,6 +191,45 @@ object State:
       s => s.keyvals
     )
 
+final case class BundleParts(
+  workPackage: WorkPackage,
+  extrinsics: List[JamBytes],
+  importSegments: List[JamBytes],
+  justifications: List[List[Hash]]
+)
+
+object BundleParts:
+  given Codec[BundleParts] =
+    import io.forge.jam.core.codec.codecs.*
+    (summon[Codec[WorkPackage]] ::
+      JamCodecs.compactPrefixedList(compactBytes) ::
+      JamCodecs.compactPrefixedList(bytes(io.forge.jam.core.constants.Csegmentsize.toInt)) ::
+      JamCodecs.compactPrefixedList(JamCodecs.compactPrefixedList(JamCodecs.hashCodec))).xmap(
+      { case (wp, extrinsics, segments, justifications) => BundleParts(wp, extrinsics, segments, justifications) },
+      b => (b.workPackage, b.extrinsics, b.importSegments, b.justifications)
+    )
+
+final case class RefineBundle(
+  coreIndex: Int,
+  segmentRootLookup: List[SegmentRootLookup],
+  erasureShards: Int,
+  bundle: BundleParts
+)
+
+object RefineBundle:
+  val DISCRIMINANT: Int = 0x06
+
+  given Codec[RefineBundle] =
+    import io.forge.jam.core.codec.codecs.*
+    (uint16L :: JamCodecs.compactPrefixedList(summon[Codec[SegmentRootLookup]]) :: uint16L ::
+      summon[Codec[BundleParts]]).xmap(
+      { case (core, lookup, shards, bundle) => RefineBundle(core, lookup, shards, bundle) },
+      r => (r.coreIndex, r.segmentRootLookup, r.erasureShards, r.bundle)
+    )
+
+object WorkReportReply:
+  val DISCRIMINANT: Int = 0x07
+
 /**
  * Error response message with UTF8 string.
  */
@@ -212,6 +257,8 @@ object ProtocolMessage:
   final case class ImportBlockMsg(importBlock: ImportBlock) extends ProtocolMessage
   final case class GetStateMsg(getState: GetState) extends ProtocolMessage
   final case class StateMsg(state: State) extends ProtocolMessage
+  final case class RefineBundleMsg(request: RefineBundle) extends ProtocolMessage
+  final case class WorkReportMsg(report: WorkReport) extends ProtocolMessage
   final case class ErrorMsg(error: Error) extends ProtocolMessage
 
   /**
@@ -241,6 +288,8 @@ object ProtocolMessage:
       case ImportBlockMsg(ib)    => (ImportBlock.DISCRIMINANT, ib.encode(using ImportBlock.codec(config)))
       case GetStateMsg(getState) => (GetState.DISCRIMINANT, getState.encode)
       case StateMsg(state)       => (State.DISCRIMINANT, state.encode)
+      case RefineBundleMsg(r)    => (RefineBundle.DISCRIMINANT, r.encode)
+      case WorkReportMsg(report) => (WorkReportReply.DISCRIMINANT, report.encode)
       case ErrorMsg(error)       => (Error.DISCRIMINANT, error.encode)
 
   /**
@@ -277,6 +326,14 @@ object ProtocolMessage:
       case State.DISCRIMINANT =>
         val (state, consumed) = bytes.decodeAs[State](bodyOffset)
         (StateMsg(state), 1 + consumed)
+
+      case RefineBundle.DISCRIMINANT =>
+        val (request, consumed) = bytes.decodeAs[RefineBundle](bodyOffset)
+        (RefineBundleMsg(request), 1 + consumed)
+
+      case WorkReportReply.DISCRIMINANT =>
+        val (report, consumed) = bytes.decodeAs[WorkReport](bodyOffset)
+        (WorkReportMsg(report), 1 + consumed)
 
       case Error.DISCRIMINANT =>
         val (error, consumed) = bytes.decodeAs[Error](bodyOffset)

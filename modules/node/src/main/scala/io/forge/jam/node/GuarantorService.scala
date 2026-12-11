@@ -17,6 +17,7 @@ import io.forge.jam.protocol.refine.{
   DaShards,
   HistoricalLookupService,
   ImportResolver,
+  RawStateHistoricalLookup,
   RefineFetch,
   WorkPackageBundle,
   WorkPackageValidator
@@ -115,12 +116,7 @@ object StateHistoricalLookup:
   val CachedLookupBytes: Long = 64L << 20
 
   /** `I(l, t)`: whether request history `l` shows the preimage available at timeslot `t`. */
-  def availableAt(l: List[Long], t: Long): Boolean =
-    l match
-      case List(x)       => x <= t
-      case List(x, y)    => x <= t && t < y
-      case List(x, y, z) => (x <= t && t < y) || z <= t
-      case _             => false
+  def availableAt(l: List[Long], t: Long): Boolean = RawStateHistoricalLookup.availableAt(l, t)
 
 /** The messages of one inbound stream, kept up to a count and a byte total, so that what a peer can make us hold
   * per stream is fixed however much it sends. Not thread safe: a stream's messages arrive in order on its event loop.

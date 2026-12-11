@@ -1,9 +1,15 @@
 package io.forge.jam.protocol.refine
 
+import io.forge.jam.core.Hashing
 import io.forge.jam.core.constants.Csegmentsize
 import io.forge.jam.core.codec.JamCodecs
+import io.forge.jam.core.merkle.BinaryMerkle
+import io.forge.jam.core.primitives.Hash
+import io.forge.jam.core.types.workitem.WorkItemImportSegment
 import io.forge.jam.core.types.workpackage.WorkPackage
 import io.forge.jam.core.codec.Codec
+
+import scala.util.boundary, boundary.break
 
 /** The auditable work-package bundle: the encoded work package followed by each
   * work item's extrinsic data, imported segments, and import justifications.
@@ -41,7 +47,72 @@ final case class WorkPackageBundle(
     })
     out.toByteArray
 
+  def verify(lookup: Map[Hash, Hash]): Either[String, Unit] =
+    val items = workPackage.items.toIndexedSeq
+    boundary:
+      if extrinsicData.size != items.size || importSegments.size != items.size || justifications.size != items.size then
+        break(Left("bundle does not have one entry per work-item"))
+      items.indices.foreach { j =>
+        val item = items(j)
+        if extrinsicData(j).size != item.extrinsic.size then break(Left(s"work-item $j: extrinsic count mismatch"))
+        item.extrinsic.zip(extrinsicData(j)).zipWithIndex.foreach { case ((ref, data), k) =>
+          if data.length.toLong != ref.len.toLong || Hashing.blake2b256(data) != ref.hash then
+            break(Left(s"work-item $j: extrinsic $k does not match its reference"))
+        }
+        if importSegments(j).size != item.importSegments.size || justifications(j).size != item.importSegments.size
+        then break(Left(s"work-item $j: import count mismatch"))
+        item.importSegments.zipWithIndex.foreach { case (ref, k) =>
+          val segment = importSegments(j)(k)
+          if segment.length != Csegmentsize.toInt then break(Left(s"work-item $j: import $k is not a segment"))
+          val root = WorkPackageBundle.segmentRoot(ref, lookup)
+            .getOrElse(break(Left(s"work-item $j: import $k has no segment-root in the lookup")))
+          val n = WorkPackageBundle.importIndex(ref)
+          if !WorkPackageBundle.verifySegment(root, segment, n, justifications(j)(k)) then
+            break(Left(s"work-item $j: import $k does not match its justification"))
+        }
+      }
+      Right(())
+
 object WorkPackageBundle:
+
+  private val BoxplusFlag = 1 << 15
+
+  def isPackageHashRef(ref: WorkItemImportSegment): Boolean = (ref.index.toInt & BoxplusFlag) != 0
+
+  def importIndex(ref: WorkItemImportSegment): Int = ref.index.toInt & (BoxplusFlag - 1)
+
+  def lookupKeys(wp: WorkPackage): Set[Hash] =
+    wp.items.iterator.flatMap(_.importSegments).filter(isPackageHashRef).map(_.treeRoot).toSet
+
+  def segmentRoot(ref: WorkItemImportSegment, lookup: Map[Hash, Hash]): Option[Hash] =
+    if isPackageHashRef(ref) then lookup.get(ref.treeRoot) else Some(ref.treeRoot)
+
+  def verifySegment(root: Hash, segment: Array[Byte], index: Int, path: List[Array[Byte]]): Boolean =
+    val leaf = BinaryMerkle.constancyPreprocess(IndexedSeq(segment)).head
+    val depth = path.length
+    if depth >= 31 || path.exists(_.length != 32) || index >= (1 << depth) then false
+    else if depth == 0 then java.util.Arrays.equals(leaf, root.toArrayUnsafe)
+    else BinaryMerkle.verifyTrace(root.toArrayUnsafe, leaf, index, 1 << depth, path)
+
+  def fromParts(
+      wp: WorkPackage,
+      extrinsics: IndexedSeq[Array[Byte]],
+      segments: IndexedSeq[Array[Byte]],
+      paths: IndexedSeq[List[Array[Byte]]]
+  ): Either[String, WorkPackageBundle] =
+    val extrinsicCounts = wp.items.map(_.extrinsic.size)
+    val importCounts = wp.items.map(_.importSegments.size)
+    if extrinsics.size != extrinsicCounts.sum then
+      Left(s"expected ${extrinsicCounts.sum} extrinsics, got ${extrinsics.size}")
+    else if segments.size != importCounts.sum then
+      Left(s"expected ${importCounts.sum} import segments, got ${segments.size}")
+    else if paths.size != importCounts.sum then Left(s"expected ${importCounts.sum} justifications, got ${paths.size}")
+    else
+      def split[A](all: IndexedSeq[A], counts: List[Int]): IndexedSeq[IndexedSeq[A]] =
+        counts.scanLeft(0)(_ + _).zip(counts).map((start, n) => all.slice(start, start + n)).toIndexedSeq
+      Right(
+        WorkPackageBundle(wp, split(extrinsics, extrinsicCounts), split(segments, importCounts), split(paths, importCounts))
+      )
 
   /** Decode a bundle blob back into its parts, driven by the embedded work
     * package's declared extrinsic lengths and import counts (used by auditors

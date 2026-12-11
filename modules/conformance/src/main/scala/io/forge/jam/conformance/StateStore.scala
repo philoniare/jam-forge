@@ -42,6 +42,8 @@ class StateStore(config: ChainConfig = ChainConfig.TINY):
 
   private val postRoots: mutable.Map[Hash, Hash] = mutable.Map.empty
 
+  @volatile private var latestHash: Option[Hash] = None
+
   // Stored hashes, least recently used first (stored or read; see `get`). Never more than a few entries.
   private val insertionOrder: mutable.ArrayBuffer[Hash] =
     mutable.ArrayBuffer.empty
@@ -88,6 +90,7 @@ class StateStore(config: ChainConfig = ChainConfig.TINY):
         newestParentageSlot = math.max(newestParentageSlot, p._2.value.toLong & 0xffffffffL)
       }
       insertionOrder += headerHash
+      latestHash = Some(headerHash)
       ancestry = initialAncestry.take(maxAncestryLength)
     }
 
@@ -125,6 +128,7 @@ class StateStore(config: ChainConfig = ChainConfig.TINY):
       lastDeferred = state
       states.put(headerHash, state)
       postStateRoot.foreach(postRoots.put(headerHash, _))
+      latestHash = Some(headerHash)
       if isOriginal then originalBlocks.add(headerHash)
       parent.foreach { p =>
         parentage.put(headerHash, p)
@@ -199,6 +203,9 @@ class StateStore(config: ChainConfig = ChainConfig.TINY):
       found
     }.map(Parallel.await)
 
+  def latest: Option[RawState] =
+    latestHash.flatMap(get)
+
   /** Waits until the most recently deferred state has been computed. */
   def awaitPending(): Unit =
     Parallel.await(lastDeferred)
@@ -272,6 +279,7 @@ class StateStore(config: ChainConfig = ChainConfig.TINY):
       originalBlocks.clear()
       parentage.clear()
       postRoots.clear()
+      latestHash = None
       newestParentageSlot = Long.MinValue
       insertionOrder.clear()
       ancestry = List.empty

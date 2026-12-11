@@ -46,7 +46,7 @@ final class FuzzServer private (
 
   private def serve(channel: SocketChannel): Unit =
     logger.logSessionStart()
-    try new ProtocolHandler(new StateStore(config), logger, config).handleConnection(channel)
+    try new ProtocolHandler(new StateStore(config), logger, config, Features.advertised()).handleConnection(channel)
     finally logger.logSessionEnd()
 
   /** Block until the server thread ends: after [[close]], or when it died from an error (see [[failed]]). */
